@@ -1,0 +1,39 @@
+worker_processes 1;
+pid /tmp/nginx.pid;
+error_log /dev/stderr warn;
+events { worker_connections 1024; }
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /dev/stdout;
+    server_tokens off;
+    sendfile on;
+    client_body_temp_path /tmp/client;
+    proxy_temp_path /tmp/proxy;
+    fastcgi_temp_path /tmp/fastcgi;
+    uwsgi_temp_path /tmp/uwsgi;
+    scgi_temp_path /tmp/scgi;
+    gzip on;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+    server {
+        listen 8080;
+        root /srv/site/current;
+        index index.html;
+        autoindex off;
+        absolute_redirect off;
+        disable_symlinks on from=$document_root;
+        # Permite a revalidação mesmo se dois commits tiverem o mesmo
+        # número de bytes e forem publicados no mesmo segundo.
+        etag off;
+        if_modified_since off;
+        add_header Cache-Control "no-cache" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy strict-origin-when-cross-origin always;
+        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
+        location ~ (^|/)\. { return 404; }
+        location ~* \.(key|pem|p12|pfx|kdbx|sql|bak|env|cred|conf|orig|swp|log)(/|$) { return 404; }
+        location = /index.html { try_files $uri =503; }
+        location = / { try_files /index.html =503; }
+        location / { try_files $uri $uri/ @FALLBACK@; }
+    }
+}

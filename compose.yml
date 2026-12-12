@@ -1,0 +1,5 @@
+# Gerido por ./manage.sh. O setup substitui este aviso pelo Compose completo.
+# Modelo das três aplicações em config/compose.yml.in.
+services:
+  setup:
+    image: "${STATIC_SITE_SETUP_REQUIRED:?Execute primeiro ./manage.sh setup como utilizador do Docker ou Kiri}"

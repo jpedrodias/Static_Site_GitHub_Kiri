@@ -1,0 +1,84 @@
+# Gerido por ./manage.sh. Edite .env e execute ./manage.sh setup.
+name: "static-web-${PROJECT_NAME}"
+x-common: &common
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+
+services:
+  sync:
+    <<: *common
+    pull_policy: never
+    image: "${SYNC_IMAGE}"
+    user: "${RUN_UID}:${RUN_GID}"
+    environment:
+      GITSYNC_REPO: "${GIT_REPO}"
+      GITSYNC_REF: "refs/heads/${GIT_BRANCH}"
+      GITSYNC_ROOT: /git/work
+      GITSYNC_LINK: current
+      GITSYNC_TOUCH_FILE: /git/synced
+      GITSYNC_DEPTH: "1"
+      GITSYNC_SUBMODULES: "off"
+      GITSYNC_FILTER: "${PARTIAL_FILTER}"
+      GITSYNC_SPARSE_CHECKOUT_FILE: "${SPARSE_FILE}"
+      GITSYNC_GIT_CONFIG: "${PARTIAL_CONFIG}"
+      GITSYNC_PERIOD: "${SYNC_INTERVAL}"
+      GITSYNC_MAX_FAILURES: "-1"
+      GITSYNC_INIT_MAX_FAILURES: "-1"
+      GITSYNC_STALE_WORKTREE_TIMEOUT: 5m
+      GITSYNC_SYNC_TIMEOUT: 5m
+      GITSYNC_SYNC_ON_SIGNAL: SIGHUP
+      GITSYNC_GIT_GC: auto
+      GITSYNC_SSH_KEY_FILE: /run/site-ssh/deploy_key
+      SSH_ASKPASS: /etc/site-sync/askpass.sh
+      SSH_ASKPASS_REQUIRE: "force"
+      SITE_KEY_SEED: /run/site-seed/unlock.bin
+      LC_ALL: C
+      GITSYNC_SSH_KNOWN_HOSTS: "true"
+      GITSYNC_SSH_KNOWN_HOSTS_FILE: /etc/site-sync/known_hosts
+      GIT_SSH_COMMAND: "ssh -F /dev/null -o BatchMode=no -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o NumberOfPasswordPrompts=1 -o IdentitiesOnly=yes -o IdentityAgent=none -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=15"
+      GIT_TERMINAL_PROMPT: "0"
+    volumes:
+      - "./repo/${SITE_ID}/git:/git"
+      - "./config/git-sync:/etc/site-sync:ro"
+      - "./.state/passwd:/etc/passwd:ro"
+${SSH_MOUNTS}
+
+  publish:
+    <<: *common
+    pull_policy: never
+    image: "${PUBLISH_IMAGE}"
+    user: "${RUN_UID}:${RUN_GID}"
+    network_mode: none
+    entrypoint: ["python3", "-I", "-B", "-u", "/opt/publish.py"]
+    command: []
+    environment:
+      PUBLISH_DIR: "${PUBLISH_DIR}"
+    volumes:
+      - "./repo/${SITE_ID}/git:/git:ro"
+      - "./repo/${SITE_ID}/web:/web"
+      - "./config/manager/publish.py:/opt/publish.py:ro"
+
+  web:
+    <<: *common
+    labels:
+      static-site.spa-mode: "${SPA_MODE}"
+    pull_policy: never
+    image: "${WEB_IMAGE}"
+    user: "101:101"
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    command: []
+    ports:
+      - "${BIND_IP}:${HTTP_PORT}:8080"
+    volumes:
+      - "./repo/${SITE_ID}/web:/srv/site:ro"
+      - "./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro"
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /srv/site/current/index.html && nginx -t -q"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s

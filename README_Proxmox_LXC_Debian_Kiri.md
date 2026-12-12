@@ -1,0 +1,239 @@
+# Proxmox VE · Preparar um LXC Debian com Kiri
+
+Este guia prepara o LXC para gerir contentores com a conta `user_admin`. No final, essa conta consegue executar `kiri ps`, `docker ps` e `docker compose version` sem `sudo`. A instalação do site está no [README principal](README.md).
+
+**Se já usas `pedrodias` e queres manter essa conta**, substitui `user_admin` por `pedrodias` em todos os comandos e salta o `adduser`. Não precisas de criar uma segunda conta nem de mover a instalação existente.
+
+| Onde trabalhar | O que fazer |
+|---|---|
+| Interface web do Proxmox VE | Criar ou verificar o LXC e o arranque automático. |
+| Consola do Debian, como `root` | Atualizar o Debian, preparar a conta, instalar o Kiri e conceder acesso. |
+| Sessão Bash de `user_admin` dentro do LXC | Testar o Kiri, configurar o alias e gerir o site. |
+
+> Executa os comandos APT na consola **do LXC Debian**. Confirma o nome da máquina com `hostname` antes de começar. A shell do nó Proxmox administra o próprio servidor de virtualização.
+
+## 1. Preparar o contentor no Proxmox VE
+
+Para uma instalação nova, escolhe **Create CT** no nó pretendido. Se o modelo ainda não estiver disponível, descarrega-o em **Storage → CT Templates → Templates** num armazenamento que aceite modelos de contentores.
+
+| Opção | Configuração sugerida |
+|---|---|
+| **Template** | Debian 13 Standard (Trixie), para a arquitetura do servidor. |
+| **General → Unprivileged container** | Ativar ao criar o LXC. |
+| **Options → Features → Nesting** | Ativar para executar contentores dentro do LXC. Esta opção também expõe partes de `procfs` e `sysfs` do anfitrião. |
+| **Network** | Escolher a bridge e a VLAN da rede pretendida. Usar um IP fixo ou uma reserva DHCP, com gateway e DNS funcionais. |
+| **Options → Start at boot** | Ativar para que o LXC arranque com o nó Proxmox. |
+
+Se o LXC já existe, verifica estas opções sem o recriar. Depois de alterar **Nesting**, faz uma paragem e um novo arranque do LXC numa janela de manutenção. Mantém as restantes opções de segurança se o serviço já funciona.
+
+No cenário deste projeto, a máquina do Cloudflare Tunnel precisa de alcançar o IP do LXC na porta TCP do site, por omissão `8080`. O LXC precisa de saída HTTPS para obter pacotes, imagens e atualizações. Para um repositório por SSH, precisa também de saída TCP para `github.com` na porta `22`.
+
+## 2. Atualizar o Debian como root
+
+Abre **LXC → Console**, entra como `root` e verifica o ambiente.
+
+```bash
+hostname
+whoami
+cat /etc/os-release
+ps -p 1 -o comm=
+```
+
+Confirma o nome do LXC, a conta `root`, o Debian e o processo `systemd`. Executa cada bloco apenas se o anterior tiver terminado sem erros.
+
+### Atualização inicial de um LXC novo
+
+```bash
+apt update -y && apt upgrade -y && apt full-upgrade -y && apt dist-upgrade -y && apt autoclean -y && apt autoremove -y
+```
+
+O `&&` interrompe a sequência se um comando falhar. Na ferramenta `apt`, `full-upgrade` e `dist-upgrade` pedem a mesma operação. A sequência acima conserva os dois passos do procedimento original.
+
+**Num LXC já em produção**, faz uma cópia de segurança antes da manutenção e revê as remoções propostas. Podes usar a forma curta seguinte **em vez do bloco anterior**. O `full-upgrade` pode remover pacotes para resolver dependências. O `autoremove` propõe remover dependências que deixaram de ser necessárias.
+
+```bash
+apt update && apt full-upgrade && apt autoclean && apt autoremove
+```
+
+## 3. Criar a conta de administração
+
+Ainda como `root` no Debian, instala o `sudo`.
+
+```bash
+apt install sudo -y
+```
+
+Para uma conta nova, executa o comando seguinte e define a palavra-passe quando for pedida. Os campos de informação pessoal podem ficar vazios.
+
+```bash
+sudo adduser user_admin
+```
+
+Adiciona a conta ao grupo `sudo` e confirma a atribuição. A opção `-aG` conserva os outros grupos.
+
+```bash
+sudo usermod -aG sudo user_admin
+id user_admin
+```
+
+Esta conta pode administrar o Debian do LXC. Se já tinha uma sessão aberta, volta a iniciar sessão depois de concluíres a atribuição de permissões do Kiri, na secção 6.
+
+## 4. Verificar o ping sem privilégios
+
+Este teste é opcional para o Kiri. Em instalações Debian mínimas, o executável `ping` e as ferramentas `getcap` e `setcap` podem estar em falta.
+
+```bash
+apt install -y iputils-ping libcap2-bin
+getcap /bin/ping
+sudo -u user_admin /bin/ping -c 1 127.0.0.1
+```
+
+Se o teste funcionar, avança para a secção 5. Se o `ping` falhar por falta de permissão para criar o socket e ainda não tiver `cap_net_raw`, aplica a capacidade ao executável e repete o teste.
+
+```bash
+sudo setcap cap_net_raw+p /bin/ping
+getcap /bin/ping
+sudo -u user_admin /bin/ping -c 1 127.0.0.1
+```
+
+O ajuste afeta o ficheiro `ping` e aplica-se aos utilizadores que o executam. Não concede acesso ao socket do Kiri. Se o LXC recusar o `setcap`, mantém o isolamento do LXC e prossegue com a instalação. O teste em `127.0.0.1` verifica apenas o funcionamento local.
+
+## 5. Instalar o Kiri pelo repositório APT oficial
+
+Continua como `root` dentro do Debian. O pacote completo `kiri` inclui o motor, a interface de linha de comandos e o Compose. Não é preciso instalar o Docker Engine para este projeto.
+
+### 5.1. Preparar o acesso HTTPS
+
+```bash
+apt update
+apt install -y ca-certificates curl
+```
+
+### 5.2. Instalar a chave pública do repositório
+
+```bash
+install -d -m 0755 /etc/apt/keyrings
+
+curl -fsSL https://download.runkiri.com/kiri-archive-key.asc \
+  -o /etc/apt/keyrings/kiri.asc
+
+chmod 0644 /etc/apt/keyrings/kiri.asc
+```
+
+Se o `curl` devolver erro, corrige a ligação e repete a transferência antes de continuar. Esta chave pública permite ao APT validar o repositório do Kiri. A chave SSH de acesso ao GitHub é configurada separadamente pelo gestor do site.
+
+### 5.3. Registar o repositório e instalar o pacote
+
+```bash
+echo "deb [signed-by=/etc/apt/keyrings/kiri.asc] https://download.runkiri.com stable main" \
+  > /etc/apt/sources.list.d/kiri.list
+
+apt update
+apt install -y kiri
+```
+
+Confirma que o `apt update` terminou sem erros de assinatura e que o pacote instalado vem do repositório pretendido.
+
+```bash
+apt-cache policy kiri
+```
+
+## 6. Dar acesso ao Kiri à conta user_admin
+
+Como `root`, executa uma vez dentro do LXC.
+
+```bash
+kiri host-access user_admin
+```
+
+O comando adiciona a conta ao grupo `kiri`, ativa o arranque de `kiri.service`, inicia o serviço e dá acesso ao socket `/run/kiri/docker.sock`. A partir de uma conta que já tenha `sudo`, o comando equivalente é `sudo kiri host-access user_admin`.
+
+**Concede este acesso apenas a administradores de confiança.** Quem controla o motor pode executar contentores como `root` e montar ficheiros do LXC. Não abras o socket a todos os utilizadores.
+
+```bash
+systemctl is-enabled kiri.service
+systemctl is-active kiri.service
+id user_admin
+ls -l /run/kiri/docker.sock
+```
+
+Espera-se `enabled`, `active` e os grupos `sudo` e `kiri` na conta. Se o serviço falhar, consulta o diagnóstico no fim deste guia.
+
+## 7. Entrar na conta user_admin e testar o motor
+
+Abre uma nova sessão como `user_admin`. Se ainda estiveres na consola como `root`, podes mudar de conta com o comando seguinte.
+
+```bash
+su - user_admin
+```
+
+A partir deste ponto, executa os comandos como **user_admin**, sem `sudo`.
+
+```bash
+whoami
+echo "$HOME"
+id -nG
+kiri ps
+kiri compose version
+kiri run --rm hello-world
+```
+
+Confirma que o nome é `user_admin` e que a pasta pessoal é `/home/user_admin`, salvo personalização. Uma lista vazia em `kiri ps` é normal numa instalação nova. O último comando descarrega uma imagem de teste, executa um contentor e remove esse contentor quando terminar.
+
+## 8. Criar o alias docker no Bash de user_admin
+
+Confirma que estás na conta correta antes de alterar `~/.bashrc`. O bloco seguinte acrescenta a linha apenas se ainda não existir e aplica a alteração à sessão Bash atual.
+
+```bash
+grep -qxF "alias docker='kiri'" ~/.bashrc || \
+  echo "alias docker='kiri'" >> ~/.bashrc
+source ~/.bashrc
+```
+
+Testa os comandos numa nova linha da mesma consola.
+
+```bash
+type docker
+docker ps
+docker compose version
+```
+
+O `type docker` deve indicar que `docker` é um alias de `kiri`. O alias atua na sessão Bash interativa dessa conta e pode ocultar outro comando `docker` já instalado. Os scripts e as tarefas cron usam os executáveis diretamente.
+
+## 9. Passar à instalação do site
+
+Continua como `user_admin`. Segue o [README principal do serviço](README.md#preparacao) para instalar as dependências do gestor e preparar o repositório. No `.env` do projeto podes escolher explicitamente o motor.
+
+```dotenv
+ENGINE=kiri
+```
+
+Depois de extrair o projeto e configurar o `.env`, faz o primeiro arranque na pasta da instalação.
+
+```bash
+cd ~/static-site-user
+./manage.sh validate
+./manage.sh setup
+./manage.sh status
+```
+
+Se o site já funciona e apenas acrescentaste este guia, não precisas de repetir o `setup`. O `apt upgrade` do LXC passa a poder atualizar o pacote Kiri. Uma atualização do motor pode interromper os contentores por instantes. O comando `./manage.sh update` trata das imagens do site, independentemente da manutenção do Debian.
+
+## Diagnóstico rápido
+
+| Sintoma | O que verificar |
+|---|---|
+| `permission denied` em `/run/kiri/docker.sock` | Na conta em uso, confirma `whoami` e `id -nG`. Se necessário, o administrador repete `kiri host-access user_admin` como `root` no LXC. Abre uma nova sessão da conta. |
+| `kiri.service` inativo ou falha ao executar um contentor | Como `root` no LXC, consulta `systemctl status kiri.service --no-pager` e `journalctl -u kiri.service -n 80 --no-pager`. Verifica **Nesting** e a mensagem concreta do motor. |
+| `apt` não encontra `kiri` | Verifica `/etc/apt/sources.list.d/kiri.list`, a chave em `/etc/apt/keyrings/kiri.asc`, o DNS e o resultado de `apt update`. Mantém ativa a verificação de assinaturas. |
+| `kiri ps` funciona, mas `hello-world` falha no download | Verifica a resolução DNS e a saída HTTPS do LXC para o registo de imagens. |
+| `docker` não aponta para o Kiri | Confirma `type docker`, a conta e a shell em uso. Em Bash, repete `source ~/.bashrc`. Para o gestor do site, confirma `ENGINE=kiri`. |
+| O site não regressa após um reinício | Verifica o arranque do LXC no Proxmox, o estado de `kiri.service` no Debian e o resultado de `./manage.sh status` na conta do site. Se o tinhas parado manualmente, usa `./manage.sh start`. |
+
+## Referências
+
+- [Proxmox VE · Contentores LXC e opções de arranque](https://github.com/proxmox/pve-docs/blob/master/pct.adoc)
+- [Debian · Gestão de pacotes com APT](https://manpages.debian.org/trixie/apt/apt.8.en.html) e [atualizações completas](https://www.debian.org/doc/manuals/debian-handbook/sect.apt-get.en.html)
+- [Debian · Grupos de utilizadores](https://manpages.debian.org/trixie/passwd/usermod.8.en.html), [ping](https://manpages.debian.org/trixie/iputils-ping/ping.8.en.html) e [setcap](https://manpages.debian.org/trixie/libcap2-bin/setcap.8.en.html)
+- [Kiri · Linux, repositório APT, serviço e permissões](https://docs.runkiri.com/linux/)
+- [Debian · Bash, aliases e ficheiros de arranque](https://manpages.debian.org/trixie/bash/bash.1.en.html)
