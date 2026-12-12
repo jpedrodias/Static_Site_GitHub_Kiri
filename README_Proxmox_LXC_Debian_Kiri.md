@@ -219,6 +219,73 @@ cd ~/static-site-user
 
 Se o site já funciona e apenas acrescentaste este guia, não precisas de repetir o `setup`. O `apt upgrade` do LXC passa a poder atualizar o pacote Kiri. Uma atualização do motor pode interromper os contentores por instantes. O comando `./manage.sh update` trata das imagens do site, independentemente da manutenção do Debian.
 
+## 10. Atualizar o Debian diariamente às 04h00 (opcional)
+
+Executa estes passos como **root na consola do LXC Debian**. O script verifica se está num LXC e recusa a execução no anfitrião Proxmox. O LXC partilha o kernel do anfitrião, pelo que comparar `uname -r` com `/lib/modules` poderia provocar reinícios diários desnecessários.
+
+O agendamento atualiza os pacotes APT, incluindo o Kiri se houver uma atualização disponível. O código e as imagens do site continuam a ser geridos separadamente. Reserva uma janela de manutenção e confirma que tens uma cópia de segurança e que o site volta a arrancar após um reinício.
+
+### 10.1. Instalar o script
+
+Na pasta extraída que contém este guia e `updates.sh`, revê o script e instala uma cópia controlada por root. Se já tens o site instalado, basta transferir o script para o LXC.
+
+```bash
+apt-get update && apt-get install -y cron util-linux logrotate
+install -o root -g root -m 0750 updates.sh /usr/local/sbin/updates.sh
+date '+%F %T %Z %z'
+systemd-detect-virt --container
+```
+
+O último comando deve devolver `lxc`. O cron usa a hora local do contentor. Para usar a hora de Portugal continental, se necessário, executa `timedatectl set-timezone Europe/Lisbon` e reinicia o serviço com `systemctl restart cron`.
+
+### 10.2. Fazer a primeira atualização sem reinício automático
+
+Este teste **instala efetivamente as atualizações**. Os serviços podem reiniciar durante a instalação.
+
+```bash
+/usr/local/sbin/updates.sh autoreboot=false
+echo "Código de saída: $?"
+tail -n 60 /var/log/lxc-updates.log
+```
+
+Confirma que o código é zero. O script atualiza os índices, executa o equivalente a `full-upgrade` com remoções bloqueadas e limpa a cache com `autoclean`. Se o APT precisar de remover pacotes, revê a proposta com `apt-get -s dist-upgrade` e segue a secção 2 para manutenção manual. Também se reserva o `autoremove` para revisão manual.
+
+### 10.3. Agendar a execução diária
+
+```bash
+cat > /etc/cron.d/lxc-updates <<'CRON'
+0 4 * * * root /usr/local/sbin/updates.sh autoreboot=true
+CRON
+chown root:root /etc/cron.d/lxc-updates
+chmod 0644 /etc/cron.d/lxc-updates
+systemctl enable --now cron
+systemctl is-active cron
+```
+
+A linha inclui o utilizador `root` porque está em `/etc/cron.d/`. Usa apenas este agendamento. O LXC tem de estar ligado às 04h00. O script impede execuções simultâneas e interrompe a manutenção em caso de erro.
+
+Com `autoreboot=true`, após uma execução bem-sucedida, o script agenda o reinício do LXC para daí a um minuto se existir `/run/reboot-required`, mesmo que o pedido seja anterior. O marcador depende dos pacotes e pode não abranger todas as situações. Para cancelar durante esse minuto, executa `shutdown -c`.
+
+### 10.4. Rodar os registos e verificar a execução
+
+```bash
+cat > /etc/logrotate.d/lxc-updates <<'ROTATE'
+/var/log/lxc-updates.log {
+    weekly
+    rotate 8
+    compress
+    missingok
+    notifempty
+    create 0640 root root
+}
+ROTATE
+chmod 0640 /var/log/lxc-updates.log
+journalctl -u cron --since today --no-pager | grep lxc-updates
+tail -n 60 /var/log/lxc-updates.log
+```
+
+A entrada no diário do cron só é esperada após a primeira execução agendada. Para manter as atualizações sem reinício automático, troca `autoreboot=true` por `autoreboot=false` em `/etc/cron.d/lxc-updates`. Para desativar a tarefa, remove apenas esse ficheiro com `rm /etc/cron.d/lxc-updates`.
+
 ## Diagnóstico rápido
 
 | Sintoma | O que verificar |
@@ -237,3 +304,5 @@ Se o site já funciona e apenas acrescentaste este guia, não precisas de repeti
 - [Debian · Grupos de utilizadores](https://manpages.debian.org/trixie/passwd/usermod.8.en.html), [ping](https://manpages.debian.org/trixie/iputils-ping/ping.8.en.html) e [setcap](https://manpages.debian.org/trixie/libcap2-bin/setcap.8.en.html)
 - [Kiri · Linux, repositório APT, serviço e permissões](https://docs.runkiri.com/linux/)
 - [Debian · Bash, aliases e ficheiros de arranque](https://manpages.debian.org/trixie/bash/bash.1.en.html)
+
+- [Debian · Pedidos de reinício](https://www.debian.org/doc/debian-policy/ch-opersys.html#signaling-that-a-reboot-is-required)
