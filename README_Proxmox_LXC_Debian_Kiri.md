@@ -227,18 +227,85 @@ O agendamento atualiza os pacotes APT, incluindo o Kiri se houver uma atualizaç
 
 ### 10.1. Instalar o script
 
-Na pasta extraída que contém este guia e `updates.sh`, revê o script e instala uma cópia controlada por root. Se já tens o site instalado, basta transferir o script para o LXC.
+Instala as dependências e confirma que o último comando devolve `lxc`. Se devolver outro valor, interrompe a instalação e verifica se estás na consola do contentor.
 
 ```bash
 apt-get update && apt-get install -y cron util-linux logrotate
-install -o root -g root -m 0750 updates.sh /usr/local/sbin/updates.sh
 date '+%F %T %Z %z'
 systemd-detect-virt --container
 ```
 
-O último comando deve devolver `lxc`. O cron usa a hora local do contentor. Para usar a hora de Portugal continental, se necessário, executa `timedatectl set-timezone Europe/Lisbon` e reinicia o serviço com `systemctl restart cron`.
+O cron usa a hora local do contentor. Se necessário, configura a hora de Portugal continental antes de ativar a tarefa.
+
+```bash
+timedatectl set-timezone Europe/Lisbon
+date
+```
+
+**Se já tens o ficheiro `updates.sh`**, revê o conteúdo e executa `install -o root -g root -m 0750 updates.sh /usr/local/sbin/updates.sh` na pasta onde o guardaste. Avança para a secção 10.2.
+
+**Se tens apenas este guia**, copia o bloco completo para o terminal, incluindo a última linha. Este procedimento substitui uma eventual versão anterior do script. Guarda primeiro uma cópia se o tiveres personalizado.
+
+```bash
+install -o root -g root -m 0750 /dev/null /usr/local/sbin/updates.sh && cat > /usr/local/sbin/updates.sh <<'FIM_SCRIPT'
+#!/bin/bash
+set -Eeuo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export DEBIAN_FRONTEND=noninteractive
+umask 027
+
+if (( EUID != 0 )) || [[ "$(systemd-detect-virt --container)" != lxc ]]; then
+    echo "Executar apenas como root dentro do LXC." >&2
+    exit 1
+fi
+
+case "$*" in
+    autoreboot=true) reboot=true ;;
+    autoreboot=false|"") reboot=false ;;
+    *) echo "Uso: $0 [autoreboot=true|autoreboot=false]" >&2; exit 2 ;;
+esac
+
+exec >>/var/log/lxc-updates.log 2>&1
+log() {
+    echo "[$(date -Is)] $*"
+}
+trap 'rc=$?; log "ERRO na linha $LINENO (código $rc). Manutenção interrompida."; exit "$rc"' ERR
+
+exec 9>/run/lxc-updates.lock
+if ! flock -n 9; then
+    log "Já existe uma execução em curso."
+    exit 1
+fi
+
+log "Início em $(hostname) | autoreboot=$reboot"
+apt-get -o APT::Update::Error-Mode=any update
+apt-get -o DPkg::Lock::Timeout=300 -o Dpkg::Options::=--force-confdef \
+    -o Dpkg::Options::=--force-confold -y --no-remove dist-upgrade
+apt-get autoclean
+
+if [[ ! -f /run/reboot-required ]]; then
+    log "Sem pedido de reinício."
+elif [[ $reboot == true ]]; then
+    log "A agendar o reinício do LXC para daqui a um minuto."
+    shutdown -r +1 "Manutenção do Debian concluída"
+else
+    log "Reinício solicitado, mas o reinício automático está desativado."
+fi
+log "Fim da manutenção."
+FIM_SCRIPT
+```
+
+Para editar o ficheiro manualmente, usa `nano /usr/local/sbin/updates.sh`. Guarda com **Ctrl + O**, confirma com **Enter** e sai com **Ctrl + X**.
 
 ### 10.2. Fazer a primeira atualização sem reinício automático
+
+Confirma as permissões e valida a sintaxe. Corrige eventuais erros antes de continuar.
+
+```bash
+chown root:root /usr/local/sbin/updates.sh
+chmod 0750 /usr/local/sbin/updates.sh
+bash -n /usr/local/sbin/updates.sh
+```
 
 Este teste **instala efetivamente as atualizações**. Os serviços podem reiniciar durante a instalação.
 
@@ -259,10 +326,11 @@ CRON
 chown root:root /etc/cron.d/lxc-updates
 chmod 0644 /etc/cron.d/lxc-updates
 systemctl enable --now cron
-systemctl is-active cron
+systemctl restart cron
+systemctl status cron --no-pager
 ```
 
-A linha inclui o utilizador `root` porque está em `/etc/cron.d/`. Usa apenas este agendamento. O LXC tem de estar ligado às 04h00. O script impede execuções simultâneas e interrompe a manutenção em caso de erro.
+Confirma que aparece `active (running)`. Não dupliques a tarefa em `crontab -e`. A linha inclui o utilizador `root` porque está em `/etc/cron.d/`. Usa apenas este agendamento. O LXC tem de estar ligado às 04h00. O script impede execuções simultâneas e interrompe a manutenção em caso de erro.
 
 Com `autoreboot=true`, após uma execução bem-sucedida, o script agenda o reinício do LXC para daí a um minuto se existir `/run/reboot-required`, mesmo que o pedido seja anterior. O marcador depende dos pacotes e pode não abranger todas as situações. Para cancelar durante esse minuto, executa `shutdown -c`.
 
@@ -274,17 +342,32 @@ cat > /etc/logrotate.d/lxc-updates <<'ROTATE'
     weekly
     rotate 8
     compress
+    delaycompress
     missingok
     notifempty
     create 0640 root root
 }
 ROTATE
+chown root:root /etc/logrotate.d/lxc-updates
+chmod 0644 /etc/logrotate.d/lxc-updates
 chmod 0640 /var/log/lxc-updates.log
 journalctl -u cron --since today --no-pager | grep lxc-updates
 tail -n 60 /var/log/lxc-updates.log
 ```
 
 A entrada no diário do cron só é esperada após a primeira execução agendada. Para manter as atualizações sem reinício automático, troca `autoreboot=true` por `autoreboot=false` em `/etc/cron.d/lxc-updates`. Para desativar a tarefa, remove apenas esse ficheiro com `rm /etc/cron.d/lxc-updates`.
+
+### 10.5. Comandos de manutenção
+
+| Objetivo | Comando |
+|---|---|
+| Consultar o horário | `cat /etc/cron.d/lxc-updates` |
+| Alterar o horário | `nano /etc/cron.d/lxc-updates` |
+| Consultar o registo completo atual | `cat /var/log/lxc-updates.log` |
+| Acompanhar a execução até premir Ctrl + C | `tail -f /var/log/lxc-updates.log` |
+| Atualizar sem reinício automático | `/usr/local/sbin/updates.sh autoreboot=false` |
+| Atualizar e permitir o reinício se solicitado | `/usr/local/sbin/updates.sh autoreboot=true` |
+| Cancelar o reinício pendente | `shutdown -c` |
 
 ## Diagnóstico rápido
 
