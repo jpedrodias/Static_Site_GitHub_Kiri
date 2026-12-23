@@ -10,7 +10,7 @@ Guia para um **LXC Debian em Proxmox**, com Kiri ou Docker Compose. O utilizador
 | Autorizar o acesso ao GitHub | [Deploy Key só de leitura](#ssh) · [Corrigir uma chave pessoal](#chave-pessoal) |
 | Escolher o que publicar | [As 14 variáveis do .env](#configuracao) · [Pasta pública](#publicacao) |
 | Confirmar que está a funcionar | [Verificação](#verificacao) · [Cloudflare Tunnel](#tunnel) |
-| Gerir o site | [Os 16 comandos](#comandos) · [Arranque e atualizações](#atualizacoes) |
+| Gerir o site | [Os 17 comandos](#comandos) · [Arranque e atualizações](#atualizacoes) |
 | Mudar de servidor ou resolver um erro | [Chaves e recuperação](#recuperacao) · [Diagnóstico](#diagnostico) |
 
 > **Já tens o site a funcionar?** Para atualizar apenas este guia, substitui só `README.md`. Não extraias o ZIP sobre a instalação ativa. Isso pode substituir o teu `.env` e o `compose.yml` que o gestor gerou. Não é preciso reiniciar o serviço.
@@ -261,20 +261,14 @@ Para testar uma alteração, faz um commit com uma pequena mudança visível no 
 
 ### Verificação adicional de segurança: versão do Nginx
 
-Confirma a versão do Nginx que está efetivamente a correr no contentor, incluindo após uma atualização das imagens. Na pasta da instalação, com Kiri:
+Confirma a versão do Nginx que está efetivamente a correr no contentor, incluindo após uma atualização das imagens. Na pasta da instalação, usa o gestor:
 
 ```bash
 cd ~/Static_Site_GitHub_Kiri
-kiri compose exec web nginx -v
+./manage.sh check-nginx
 ```
 
-Se usas Docker Engine, executa:
-
-```bash
-docker compose exec web nginx -v
-```
-
-O resultado tem o formato `nginx version: nginx/X.Y.Z`. Registar a versão ajuda a acompanhar as atualizações; a versão, por si só, não garante a ausência de vulnerabilidades. Para executar a atualização das imagens segundo a política configurada no `.env`, usa `./manage.sh update` e volta a verificar a versão. Uma atualização da imagem pode manter a versão do Nginx e atualizar outros componentes.
+O comando usa o motor e o projeto guardados pelo `setup` e requer o serviço `web` em execução. O resultado tem o formato `nginx version: nginx/X.Y.Z`. Registar a versão ajuda a acompanhar as atualizações; a versão, por si só, não garante a ausência de vulnerabilidades. Para executar a atualização das imagens segundo a política configurada no `.env`, usa `./manage.sh update` e volta a verificar a versão. Uma atualização da imagem pode manter a versão do Nginx e atualizar outros componentes.
 
 <a id="tunnel"></a>
 
@@ -309,6 +303,7 @@ Executa estes comandos na pasta da instalação, com a mesma conta. Em operaçõ
 | `./manage.sh stop` | Para os três serviços e conserva dados e configuração. |
 | `./manage.sh restart` | Reinicia os serviços com os parâmetros instalados. |
 | `./manage.sh status` | Mostra os serviços, imagens, revisões, resultado HTTP e agendamento. |
+| `./manage.sh check-nginx` | Mostra a versão do Nginx no contentor `web` em execução, usando o motor da instalação. |
 | `./manage.sh logs` | Mostra as últimas 100 linhas por serviço e acompanha os registos. Sai com Ctrl+C. |
 | `./manage.sh sync` | Pede uma consulta imediata ao GitHub com o serviço ativo. |
 | `./manage.sh check-updates` | Descarrega e compara as imagens sem substituir os contentores. |

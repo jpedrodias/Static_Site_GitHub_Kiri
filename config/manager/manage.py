@@ -25,6 +25,7 @@ HELP="""./manage.sh COMANDO
   start / stop     Iniciar ou parar o site e a sincronização
   restart          Reiniciar a configuração instalada
   status           Mostrar contentores, revisão, estado HTTP e atualizações
+  check-nginx      Mostrar a versão do Nginx no contentor em execução
   logs             Seguir os logs dos três serviços (Ctrl+C para sair)
   sync             Pedir uma sincronização imediata do conteúdo
   check-updates    Descarregar e comparar imagens sem substituir contentores
@@ -138,6 +139,9 @@ def main(action):
     if action=="status":
         return display(p)
     images=get_state(p)["current"]
+    if action=="check-nginx":
+        p.compose(images,"exec","-T","web","nginx","-v")
+        return
     if action=="logs":
         p.compose(images,"logs","-f","--tail","100",timeout=None)
         return
