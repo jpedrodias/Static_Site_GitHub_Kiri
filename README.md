@@ -73,9 +73,9 @@ Para descarregar a versão da branch `main` com `wget` e extrair:
 
 ```bash
 cd ~
-wget -O Static_Site_GitHub_Kiri.zip \
-  https://raw.githubusercontent.com/jpedrodias/Static_Site_GitHub_Kiri/main/Static_Site_GitHub_Kiri.zip && \
-  unzip Static_Site_GitHub_Kiri.zip
+wget -O Static_Site_GitHub_Kiri.zip https://raw.githubusercontent.com/jpedrodias/Static_Site_GitHub_Kiri/main/Static_Site_GitHub_Kiri.zip
+
+unzip Static_Site_GitHub_Kiri.zip
 ```
 
 A opção `-O` guarda o ZIP com o nome do repositório, substituindo um ZIP anterior com esse nome. O `&&` executa a extração apenas se o download terminar com sucesso.
