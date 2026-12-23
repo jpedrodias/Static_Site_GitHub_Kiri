@@ -45,7 +45,7 @@ Volta a testar `kiri ps` nessa conta. Se necessário, termina a sessão e volta 
 ### Dependências
 
 - Python 3.10 ou superior, com os dados de fusos horários de `tzdata`.
-- `unzip` para extrair, `curl` para os testes HTTP e um editor, por exemplo `nano`.
+- `wget` para descarregar o ZIP, `unzip` para extrair, `curl` para os testes HTTP e um editor, por exemplo `nano`.
 - Para SSH, `ssh`, `ssh-keygen` e `sha256sum`. O Git local é recomendado. Se faltar, o teste de acesso usa o Git da imagem Git-sync.
 - Para atualizações automáticas das imagens, um serviço cron ativo com `crontab` disponível para a conta ou um gestor systemd de utilizador. A sincronização de conteúdos funciona sem estes agendadores.
 - Acesso de saída ao GitHub e aos registos das imagens por HTTPS. O endereço SSH requer também saída TCP para `github.com` na porta 22. Não precisas de abrir a porta 22 de entrada para o Git-sync.
@@ -54,7 +54,7 @@ Se faltarem ferramentas num Debian recente, o administrador pode instalar as nec
 
 ```bash
 sudo apt update
-sudo apt install python3 tzdata ca-certificates unzip curl nano openssh-client coreutils git cron
+sudo apt install python3 tzdata ca-certificates wget unzip curl nano openssh-client coreutils git cron
 ```
 
 <a id="instalacao"></a>
@@ -69,10 +69,16 @@ Escolhe uma das duas opções abaixo. Ambas criam a pasta `~/Static_Site_GitHub_
 
 Descarrega o ficheiro [Static_Site_GitHub_Kiri.zip](Static_Site_GitHub_Kiri.zip) deste repositório para a pasta pessoal da conta. Este pacote contém a pasta `Static_Site_GitHub_Kiri/`. Usa este ficheiro; o ZIP automático do botão **Code → Download ZIP** do GitHub acrescenta o nome da branch à pasta.
 
+Para descarregar a versão da branch `main` com `wget` e extrair:
+
 ```bash
 cd ~
-unzip Static_Site_GitHub_Kiri.zip
+wget -O Static_Site_GitHub_Kiri.zip \
+  https://raw.githubusercontent.com/jpedrodias/Static_Site_GitHub_Kiri/main/Static_Site_GitHub_Kiri.zip && \
+  unzip Static_Site_GitHub_Kiri.zip
 ```
+
+A opção `-O` guarda o ZIP com o nome do repositório, substituindo um ZIP anterior com esse nome. O `&&` executa a extração apenas se o download terminar com sucesso.
 
 **Opção B — Git clone**
 
