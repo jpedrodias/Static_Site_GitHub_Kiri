@@ -112,7 +112,7 @@ def main(action):
         print("Configuração válida.",p.name,p.env["PUBLISH_DIR"],"via","SSH" if p.private else "HTTPS")
         return
     if not re.fullmatch(r"/[A-Za-z0-9_./-]+",str(ROOT)):
-        raise Problem("Use um caminho sem espaços, por exemplo ~/static-site-user.")
+        raise Problem("Use um caminho sem espaços, por exemplo ~/Static_Site_GitHub_Kiri.")
     for path in (ROOT,ROOT/"manage.sh",ROOT/".env",ROOT/"config",
                  ROOT/"config/manager",ROOT/"config/nginx",ROOT/"config/git-sync"):
         st=path.lstat()

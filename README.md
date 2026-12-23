@@ -63,12 +63,29 @@ sudo apt install python3 tzdata ca-certificates unzip curl nano openssh-client c
 
 ### Nova instalação
 
-Coloca o ZIP na pasta pessoal da conta. Usa uma pasta de destino nova. O caminho da instalação deve usar apenas letras ASCII, algarismos, barras, pontos, hífen e sublinhado, sem espaços. Se já tens a primeira versão do ZIP para a conta de utilizador, usa o nome `Static_Site_GitHub_Kiri_User.zip` na linha de extração.
+Escolhe uma das duas opções abaixo. Ambas criam a pasta `~/Static_Site_GitHub_Kiri`. Usa uma pasta de destino nova. O caminho da instalação deve usar apenas letras ASCII, algarismos, barras, pontos, hífen e sublinhado, sem espaços.
+
+**Opção A — ZIP**
+
+Descarrega o ficheiro [Static_Site_GitHub_Kiri.zip](Static_Site_GitHub_Kiri.zip) deste repositório para a pasta pessoal da conta. Este pacote contém a pasta `Static_Site_GitHub_Kiri/`. Usa este ficheiro; o ZIP automático do botão **Code → Download ZIP** do GitHub acrescenta o nome da branch à pasta.
 
 ```bash
 cd ~
-unzip Static_Site_GitHub_Kiri_User_Docs.zip
-cd ~/static-site-user
+unzip Static_Site_GitHub_Kiri.zip
+```
+
+**Opção B — Git clone**
+
+```bash
+cd ~
+git clone https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git
+```
+
+**Configuração comum às duas opções**
+
+```bash
+cd ~/Static_Site_GitHub_Kiri
+cp -i .env_example .env
 chmod +x manage.sh config/git-sync/askpass.sh
 nano .env
 ```
@@ -107,7 +124,7 @@ O `validate` confirma a sintaxe local. O `setup` verifica o motor, testa a leitu
 Se a versão da pasta `~/static-site` parou antes de arrancar e já configuraste o respetivo `.env`, extrai a versão de utilizador numa **pasta nova** como indicado acima. Em vez de começar a editar de raiz, podes copiar apenas essa configuração para a nova instalação antes do primeiro `setup`.
 
 ```bash
-cd ~/static-site-user
+cd ~/Static_Site_GitHub_Kiri
 cp -i ~/static-site/.env .env
 nano .env
 ./manage.sh validate
@@ -365,7 +382,7 @@ Revogar a chave no GitHub impede futuras leituras com essa chave. **O Nginx pode
 
 | Sintoma | O que verificar |
 |---|---|
-| O instalador exige uma pasta de `root` | Confirma com `pwd` que estás na versão de utilizador, por exemplo `~/static-site-user`. Usa a conta proprietária dos ficheiros. |
+| O instalador exige uma pasta de `root` | Confirma com `pwd` que estás na versão de utilizador, por exemplo `~/Static_Site_GitHub_Kiri`. Usa a conta proprietária dos ficheiros. |
 | O Kiri recusa acesso a `/run/kiri/docker.sock` | Testa `kiri ps` com a conta do site. Consulta a secção 1 se faltar a autorização do motor. |
 | Há erros de interpolação do Compose ou falta uma variável de imagem | Executa `./manage.sh setup` na pasta correta antes de usar Compose diretamente. |
 | O `validate` rejeita o `.env` | Verifica as 14 variáveis, o endereço terminado em `.git`, as linhas duplicadas e os comentários. Remove o endereço de exemplo. |

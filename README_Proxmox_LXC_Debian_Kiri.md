@@ -211,7 +211,7 @@ ENGINE=kiri
 Depois de extrair o projeto e configurar o `.env`, faz o primeiro arranque na pasta da instalação.
 
 ```bash
-cd ~/static-site-user
+cd ~/Static_Site_GitHub_Kiri
 ./manage.sh validate
 ./manage.sh setup
 ./manage.sh status

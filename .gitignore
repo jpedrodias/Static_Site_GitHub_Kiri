@@ -7,3 +7,4 @@
 __pycache__/
 *.pyc
 *.zip
+!Static_Site_GitHub_Kiri.zip
