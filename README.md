@@ -259,6 +259,23 @@ Confirma que os três serviços estão em execução e que a raiz responde com *
 
 Para testar uma alteração, faz um commit com uma pequena mudança visível no `index.html` da branch e da pasta certas. Aguarda a sincronização ou executa `./manage.sh sync`. O comando pede a sincronização e termina antes de a publicação ficar concluída. Consulta novamente o estado e verifica a alteração no site.
 
+### Verificação adicional de segurança: versão do Nginx
+
+Confirma a versão do Nginx que está efetivamente a correr no contentor, incluindo após uma atualização das imagens. Na pasta da instalação, com Kiri:
+
+```bash
+cd ~/Static_Site_GitHub_Kiri
+kiri compose exec web nginx -v
+```
+
+Se usas Docker Engine, executa:
+
+```bash
+docker compose exec web nginx -v
+```
+
+O resultado tem o formato `nginx version: nginx/X.Y.Z`. Registar a versão ajuda a acompanhar as atualizações; a versão, por si só, não garante a ausência de vulnerabilidades. Para executar a atualização das imagens segundo a política configurada no `.env`, usa `./manage.sh update` e volta a verificar a versão. Uma atualização da imagem pode manter a versão do Nginx e atualizar outros componentes.
+
 <a id="tunnel"></a>
 
 ### Cloudflare Tunnel noutra máquina
