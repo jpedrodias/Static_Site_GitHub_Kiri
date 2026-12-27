@@ -90,21 +90,21 @@ Guarda o nome do proprietário, o do repositório, a branch e a pasta. A pasta �
 
 Escolhe **uma** das opções. Ambas criam `~/Static_Site_GitHub_Kiri`. Usa uma pasta nova, com um caminho que contenha apenas letras ASCII, algarismos, barras, pontos, hífenes e sublinhados.
 
-**Com Git**, clona a branch `multi-repositorio` da aplicação. Os conteúdos do teu site serão obtidos pelo serviço no passo 6.
+**Com Git**, clona a branch `main` da aplicação. Os conteúdos do teu site serão obtidos pelo serviço no passo 6.
 
 ```bash
 cd ~
-git clone --branch multi-repositorio --single-branch https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git
+git clone --branch main --single-branch https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git
 ```
 
 <details>
 <summary>Em alternativa, descarregar e extrair o ZIP</summary>
 
-Usa o [pacote de instalação](Static_Site_GitHub_Kiri.zip) da branch `multi-repositorio`. O ZIP automático de **Code → Download ZIP** cria uma pasta com outro nome. A opção `-O` substitui um ZIP anterior com o mesmo nome.
+Usa o [pacote de instalação](Static_Site_GitHub_Kiri.zip) da branch `main`. O ZIP automático de **Code → Download ZIP** cria uma pasta com outro nome. A opção `-O` substitui um ZIP anterior com o mesmo nome.
 
 ```bash
 cd ~
-wget -O Static_Site_GitHub_Kiri.zip https://raw.githubusercontent.com/jpedrodias/Static_Site_GitHub_Kiri/multi-repositorio/Static_Site_GitHub_Kiri.zip &&
+wget -O Static_Site_GitHub_Kiri.zip https://raw.githubusercontent.com/jpedrodias/Static_Site_GitHub_Kiri/main/Static_Site_GitHub_Kiri.zip &&
   unzip Static_Site_GitHub_Kiri.zip
 ```
 
@@ -257,18 +257,18 @@ ss -ltn 'sport = :8090'
 
 Confirma que o projeto `static-web-static-site-teste` e a porta `8090` estão livres. Se necessário, escolhe outro `PROJECT_NAME` e outra porta e ajusta os comandos seguintes. Com Docker, usa `docker ps -a` e define `ENGINE=docker` no passo 2.
 
-Se já clonaste a branch de teste, entra na pasta dessa cópia e confirma o caminho e a branch com os dois últimos comandos. Caso contrário, clona a aplicação numa pasta nova.
+Se já tens uma cópia de teste da aplicação, entra nessa pasta e confirma o caminho e a branch com os dois últimos comandos. Caso contrário, clona a aplicação numa pasta nova.
 
 ```bash
 cd ~
-git clone --branch multi-repositorio --single-branch \
+git clone --branch main --single-branch \
   https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git Static_Site_GitHub_Kiri_TESTE
 cd ~/Static_Site_GitHub_Kiri_TESTE
 pwd
 git status --short --branch
 ```
 
-Antes de continuar, confirma que o caminho termina em `/Static_Site_GitHub_Kiri_TESTE` e que a branch da **aplicação** é `multi-repositorio`. A variável `GIT_BRANCH` do passo seguinte escolhe a branch do **site**.
+Antes de continuar, confirma que o caminho termina em `/Static_Site_GitHub_Kiri_TESTE`. O comando acima usa a branch `main` da **aplicação**. A variável `GIT_BRANCH` do passo seguinte escolhe a branch do **site**.
 
 ### Passo 2 — Configurar o site principal e escolher o modo SPA
 
