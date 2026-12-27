@@ -1,0 +1,42 @@
+{
+  "defaults": {
+    "keep_previous": 1
+  },
+  "routes": [
+    {
+      "id": "about",
+      "enabled": true,
+      "path": "/about/",
+      "git_repo": "git@github.com:utilizador/website-about.git",
+      "git_branch": "main",
+      "publish_dir": "./public_html",
+      "sync_interval": "120s",
+      "spa_mode": false
+    },
+    {
+      "id": "docs",
+      "enabled": true,
+      "path": "/docs/",
+      "git_repo": "https://github.com/utilizador/documentacao.git",
+      "git_branch": "production",
+      "publish_dir": "./dist",
+      "sync_interval": "300s",
+      "spa_mode": true,
+      "keep_previous": 3
+    },
+    {
+      "id": "projetos",
+      "path": "/projetos/",
+      "git_repo": "https://github.com/utilizador/projetos.git",
+      "git_branch": "main",
+      "publish_dir": "./public"
+    },
+    {
+      "id": "robotica",
+      "path": "/projetos/robotica/",
+      "git_repo": "git@github.com:utilizador/robotica.git",
+      "git_branch": "main",
+      "publish_dir": "./"
+    }
+  ]
+}

@@ -12,7 +12,7 @@ import subprocess as sp
 import sys
 import tempfile
 import shlex
-import string
+
 
 from publish import components, Invalid
 
@@ -36,9 +36,9 @@ class Problem(Exception):
     pass
 
 
-def cmd(*args, capture=False, check=True, env=None, timeout=600):
+def cmd(*args, capture=False, check=True, env=None, timeout=600, silent=False):
     r = sp.run(list(map(str, args)), env=env or BASE_ENV, text=True, timeout=timeout,
-               stdout=sp.PIPE if capture else None, check=check)
+               stdout=sp.PIPE if capture or silent else None, stderr=sp.PIPE if silent else None, check=check)
     return r.stdout.strip() if capture else r.returncode
 
 
@@ -65,7 +65,13 @@ def read_env(path):
             if not eq or key not in VALUES or key in env or value != value.strip():
                 raise Problem(f"Linha {n} do .env inválida. Use NOME=valor, sem aspas nem duplicados.")
             env[key] = value
+    return validate_env(env)
+
+
+def validate_env(env):
     missing = VALUES - env.keys()
+    if set(env) - VALUES or any(type(v) is not str for v in env.values()):
+        raise Problem("Parâmetros desconhecidos ou de tipo inválido.")
     if missing:
         raise Problem("Falta no .env: " + ", ".join(sorted(missing)))
     if not re.fullmatch(r"[a-z][a-z0-9-]{0,38}", env["PROJECT_NAME"]):
@@ -73,6 +79,8 @@ def read_env(path):
     repo = env["GIT_REPO"]
     if not re.fullmatch(r"(?:git@github\.com:|https://github\.com/)[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+\.git",repo):
         raise Problem("Use git@github.com:dono/repo.git ou https://github.com/dono/repo.git, sem credenciais.")
+    if repo.rsplit("/", 1)[-1][:-4] in (".", "..") or len(repo) > 512:
+        raise Problem("Nome de repositório inválido.")
     if repo.endswith("proprietario/projeto.git"):
         raise Problem("Substitua o GIT_REPO de exemplo no .env pelo seu repositório.")
     branch = env["GIT_BRANCH"]
@@ -82,7 +90,7 @@ def read_env(path):
         raise Problem("GIT_BRANCH inválido. Indique o nome da branch, por exemplo main.")
     parts = components(env["PUBLISH_DIR"])
     env["PUBLISH_DIR"] = "./" + "/".join(parts)
-    period = re.fullmatch(r"([1-9]\d{0,5})([smh])",env["SYNC_INTERVAL"])
+    period = re.fullmatch(r"([1-9][0-9]{0,5})([smh])",env["SYNC_INTERVAL"])
     if not period or (period[2]=="s" and int(period[1])<10):
         raise Problem("SYNC_INTERVAL inválido. Use pelo menos 10s, por exemplo 60s ou 5m.")
     if not re.fullmatch(r"[1-9][0-9]{0,4}",env["HTTP_PORT"]) or int(env["HTTP_PORT"])>65535:
@@ -95,7 +103,7 @@ def read_env(path):
     except (ValueError,ZoneInfoNotFoundError):
         raise Problem("Verifique BIND_IP (IPv4), TZ e o pacote tzdata.") from None
     if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",env["UPDATE_TIME"]):
-        raise Problem("Use UPDATE_TIME=HH:MM, por exemplo 04:00.")
+        raise Problem("Use UPDATE_TIME=HH:MM, por exemplo 03:00.")
     for key in ("AUTO_ROLLBACK","AUTO_UPDATE","SPA_MODE"):
         if env[key] not in ("true","false"):
             raise Problem(f"{key} deve ser true ou false.")
@@ -129,7 +137,12 @@ def ssh_options(identity):
 
 
 class Project:
-    def __init__(self, env):
+    def __init__(self, env, document=None, *, key="main", path="/"):
+        self.key, self.path = key, path
+        self.enabled, self.legacy, self.keep = True, False, 1
+        self.spa = env["SPA_MODE"] == "true"
+        self.interval = env["SYNC_INTERVAL"]
+        self.suffix = "" if key == "main" else "-" + key
         self.env = env
         self.name = env["PROJECT_NAME"]
         self.unit = "static-web-" + self.name
@@ -139,7 +152,15 @@ class Project:
         self.repo = env["GIT_REPO"]
         self.private = self.repo.startswith("git@")
         self.sid = ident("\n".join(env[k] for k in ("GIT_REPO","GIT_BRANCH","PUBLISH_DIR")))
-        self.data = ROOT/"repo"/self.sid
+        if self.suffix:
+            self.sid = ident(key + "\n" + self.sid)
+            self.data = ROOT/"repo/sources"/self.sid
+            self.web = ROOT/"repo/published"/self.sid
+        else:
+            self.data = ROOT/"repo"/self.sid
+            self.web = self.data/"web"
+        self.git = self.data/"git"
+        self.meta = STATE/"sources"/self.sid
         self.keys = ROOT/"secrets"/ident(self.repo)
         installation = ident(str(ROOT)+"\n"+self.repo)
         self.unlock = Path.home()/".local/share/static-web"/installation
@@ -147,10 +168,25 @@ class Project:
         self.store = STATE/"images.json"
         self.uid,self.gid = os.geteuid(),os.getegid()
 
+        self.sites = {key: self}
+        self.document = {"routes": []}
+        if document is not None:
+            from routes import configure
+            configure(self, document)
+
+    @property
+    def enabled_sites(self):
+        return [s for s in self.sites.values() if s.enabled]
+
+    @property
+    def services(self):
+        return {"web"} | {role + s.suffix for s in self.enabled_sites for role in ("sync", "publish")}
+
     def prepare(self):
-        for d in (ROOT/"repo", ROOT/"secrets", self.keys, self.data):
+        for d in (ROOT/"repo", ROOT/"repo/sources", ROOT/"secrets", self.keys,
+                  self.data, STATE/"sources", self.meta):
             folder(d,0o700)
-        for d in (self.data/"git", self.data/"web"):
+        for d in (ROOT/"repo/published", self.git, self.web):
             folder(d,0o755)
         if self.private:
             self.unlock.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
@@ -162,57 +198,33 @@ class Project:
     def engine_check(self):
         if not shutil.which(self.engine):
             raise Problem(f"Não encontrei {self.engine} no PATH da sua conta. Confirme ENGINE no .env.")
-        self.cli("compose","version")
-        info=self.cli("info",capture=True,timeout=30)
+        self.cli("compose","version",capture=True)
+        info=self.cli("info",capture=True,timeout=30,silent=True)
         if self.engine=="docker" and re.search(r"(?m)^\s*(?:name=)?rootless\s*$",info):
             # Num daemon Docker rootless, o UID 0 no namespace corresponde ao utilizador local.
             self.uid,self.gid=0,0
         if self.engine=="docker" and re.search(r"(?m)^\s*userns\s*$",info):
             raise Problem("Este projeto requer bind mounts com correspondência de UID. O Docker usa userns-remap.")
+        for site in self.sites.values():
+            site.uid, site.gid, site.engine = self.uid, self.gid, self.engine
         return [self.uid,self.gid]
 
-    def render(self):
-        # OpenSSH exige um registo de utilizador mesmo em imagens só de leitura.
+    def passwd(self):
         passwd = "root:x:0:0:root:/tmp:/bin/sh\n"
         if self.uid:
             passwd += f"site:x:{self.uid}:{self.gid}:site:/tmp:/bin/sh\n"
-        atomic(STATE/"passwd",passwd,0o644)
-        parts = components(self.env["PUBLISH_DIR"])
-        conf = ROOT/"config/nginx/nginx.conf"
-        template = conf.with_suffix(".conf.in").read_text()
-        fallback = "/index.html" if self.env["SPA_MODE"]=="true" else "=404"
-        atomic(conf,template.replace("@FALLBACK@",fallback),0o644)
-        pattern = "/" + "/".join(parts) + "/**\n" if parts else "/*\n"
-        atomic(KNOWN.parent/"sparse-checkout",pattern,0o644)
+        return passwd
 
     def cli(self, *args, **kw):
         return cmd(self.engine,*args,**kw)
 
     def compose_text(self, images):
-        partial = self.env["PUBLISH_DIR"] != "./"
-        mounts = ""
-        if self.private:
-            if not re.fullmatch(r"/[A-Za-z0-9_./-]+",str(self.unlock)):
-                raise Problem("Use um diretório pessoal com um caminho simples.")
-            mounts = ('      - "./secrets/'+self.keys.name+':/run/site-ssh:ro"\n'
-                      '      - "'+str(self.unlock)+':/run/site-seed:ro"')
-        values = dict(self.env, SITE_ID=self.sid, SSH_MOUNTS=mounts,
-                    RUN_UID=self.uid,RUN_GID=self.gid,
-                    PARTIAL_FILTER="blob:none" if partial else "",
-                    SPARSE_FILE="/etc/site-sync/sparse-checkout" if partial else "",
-                    PARTIAL_CONFIG="remote.origin.promisor:true,remote.origin.partialclonefilter:blob:none" if partial else "",
-                    **{k.upper()+"_IMAGE":v["ref"] for k,v in images.items()})
-        return string.Template((ROOT/"config/compose.yml.in").read_text()).substitute(values)
+        from render import compose_text
+        return compose_text(self, images)
 
-    def write_compose(self,images):
-        target = ROOT/"compose.yml"
-        if target.exists() and not target.read_text().startswith("# Gerido por ./manage.sh"):
-            raise Problem("Existe um compose.yml externo. Use uma pasta nova para o projeto.")
-        atomic(target,self.compose_text(images),0o600)
-
-    def compose(self, images, *args, **kw):
-        return self.cli("compose","--project-name",self.unit,"--env-file","/dev/null",
-                        "-f",ROOT/"compose.yml",*args,**kw)
+    def compose(self, images, *args, file=None, **kw):
+        return self.cli("compose","--project-name",self.unit,"--env-file","/dev/null","--project-directory",ROOT,
+                        "-f",file or ROOT/"compose.yml",*args,**kw)
 
     def askpass(self):
         if not self.seed.is_file() or self.seed.is_symlink() or self.seed.stat().st_size != 64:
@@ -225,6 +237,8 @@ class Project:
     def generate(self, stem):
         encrypted = self.keys/stem
         public = self.keys/(stem+".pub")
+        if encrypted.is_symlink() or public.is_symlink():
+            raise Problem("Ligação simbólica em credenciais SSH.")
         if encrypted.exists():
             self.askpass()
             return False
@@ -254,31 +268,33 @@ class Project:
 
     def show_key(self, stem="deploy_key"):
         pub = self.keys/(stem+".pub")
-        if not self.private or not pub.is_file():
+        if not self.private or pub.is_symlink() or not pub.is_file():
             raise Problem("Não há chave para este repositório. Verifique GIT_REPO e execute setup com SSH.")
         value = pub.read_text().strip()
         if not re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]+ [a-z0-9-]+",value):
             raise Problem("Chave pública inválida.")
         print(value)
 
-    def test_auth(self, stem="deploy_key"):
+    def test_auth(self, stem="deploy_key", quiet=False):
         env=dict(BASE_ENV,GIT_TERMINAL_PROMPT="0",GIT_CONFIG_NOSYSTEM="1",
                  GIT_CONFIG_GLOBAL="/dev/null",GIT_ALLOW_PROTOCOL="ssh:https")
         if self.private:
-            if not (self.keys/stem).is_file():
+            if (self.keys/stem).is_symlink() or not (self.keys/stem).is_file():
                 raise Problem("Execute ./manage.sh setup para gerar e autorizar a chave.")
             env.update(self.askpass())
             env["GIT_SSH_COMMAND"]=shlex.join(ssh_options(self.keys/stem))
         git_args=["ls-remote","--exit-code","--heads",self.repo,"refs/heads/"+self.env["GIT_BRANCH"]]
         if shutil.which("git"):
             with tempfile.TemporaryDirectory() as d:
-                rc=cmd("git","-C",d,*git_args,env=env,check=False,timeout=60)
+                rc=cmd("git","-C",d,*git_args,env=env,check=False,timeout=60,silent=True)
         else:
             from images import DEFAULT, REMOTE
             self.engine_check()
-            self.render()
+            self.meta.mkdir(mode=0o700,parents=True,exist_ok=True)
+            if not (self.meta/"passwd").exists():
+                atomic(self.meta/"passwd", self.passwd(), 0o644)
             opts=["run","--rm","--user",f"{self.uid}:{self.gid}","--cap-drop=ALL",
-                  "--entrypoint","/usr/bin/git","-v",f"{STATE}/passwd:/etc/passwd:ro",
+                  "--entrypoint","/usr/bin/git","-v",f"{self.meta}/passwd:/etc/passwd:ro",
                   "-e","GIT_TERMINAL_PROMPT=0"]
             if self.private:
                 ssh=ssh_options("/run/site-ssh/"+stem)
@@ -287,12 +303,13 @@ class Project:
                              "-v",f"{self.unlock}:/run/site-seed:ro","-e","SSH_ASKPASS=/etc/site-sync/askpass.sh",
                              "-e","SSH_ASKPASS_REQUIRE=force","-e","SITE_KEY_SEED=/run/site-seed/unlock.bin",
                              "-e","GIT_SSH_COMMAND="+shlex.join(ssh)])
-            rc=self.cli(*opts,REMOTE["sync"]+":"+DEFAULT["sync"],*git_args,check=False,timeout=300)
+            rc=self.cli(*opts,REMOTE["sync"]+":"+DEFAULT["sync"],*git_args,check=False,timeout=300,silent=True)
         if rc==2:
             raise Problem("Repositório acessível mas a branch indicada não existe.")
         if rc:
             raise Problem("O Git não conseguiu ler o repositório. Verifique endereço, rede e autorização da chave. Repita o comando depois de corrigir.")
-        print("Leitura do repositório confirmada.")
+        if not quiet:
+            print("Leitura do repositório confirmada.")
 
     def authorize(self, rotate=False):
         if not self.private:

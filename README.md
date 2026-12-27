@@ -1,16 +1,17 @@
-# Site estático a partir do GitHub
+# Sites estáticos a partir de um ou vários repositórios GitHub
 
-Guia para um **LXC Debian em Proxmox**, com Kiri ou Docker Compose. O utilizador que tem acesso ao motor gere o site com `./manage.sh`. Esta instalação serve um repositório, uma branch e uma pasta. O Cloudflare Tunnel continua na máquina onde já está instalado.
+Guia para um **LXC Debian em Proxmox**, com Kiri ou Docker Compose. O utilizador que tem acesso ao motor gere o site com `./manage.sh`. O repositório principal é servido em `/`. Cada rota adicional pode ter o seu próprio repositório, branch, pasta, intervalo e modo SPA, no mesmo domínio e porta. O Cloudflare Tunnel continua na máquina onde já está instalado.
 
 **O site é público, mesmo quando o repositório é privado.** Escolhe uma pasta só para o site, por exemplo `./public_html`, e revê o conteúdo antes de encaminhar o domínio. Quem pode alterar a branch publicada pode alterar o site.
 
 | Quero… | Onde consultar |
 |---|---|
+| Adicionar repositórios e migrar | [Rotas, isolamento e migração](#rotas) |
 | Instalar ou usar a versão anterior | [Preparação](#preparacao) · [Instalação](#instalacao) |
 | Autorizar o acesso ao GitHub | [Deploy Key só de leitura](#ssh) · [Corrigir uma chave pessoal](#chave-pessoal) |
 | Escolher o que publicar | [As 14 variáveis do .env](#configuracao) · [Pasta pública](#publicacao) |
 | Confirmar que está a funcionar | [Verificação](#verificacao) · [Cloudflare Tunnel](#tunnel) |
-| Gerir o site | [Os 17 comandos](#comandos) · [Arranque e atualizações](#atualizacoes) |
+| Gerir o site | [Comandos de gestão](#comandos) · [Arranque e atualizações](#atualizacoes) |
 | Mudar de servidor ou resolver um erro | [Chaves e recuperação](#recuperacao) · [Diagnóstico](#diagnostico) |
 
 > **Já tens o site a funcionar?** Para atualizar apenas este guia, substitui só `README.md`. Não extraias o ZIP sobre a instalação ativa. Isso pode substituir o teu `.env` e o `compose.yml` que o gestor gerou. Não é preciso reiniciar o serviço.
@@ -92,7 +93,7 @@ git clone https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git
 ```bash
 cd ~/Static_Site_GitHub_Kiri
 cp -i .env_example .env
-chmod +x manage.sh config/git-sync/askpass.sh
+chmod +x manage.sh config/git-sync/*.sh
 nano .env
 ```
 
@@ -121,9 +122,9 @@ Guarda o ficheiro e executa os comandos pela ordem indicada. Se um falhar, corri
 ./manage.sh setup
 ```
 
-O `validate` confirma a sintaxe local. O `setup` verifica o motor, testa a leitura da branch, prepara os diretórios, obtém as imagens iniciais, gera o Compose, inicia os contentores e verifica o HTTP. Se usares SSH, segue a [autorização no GitHub](#ssh) quando aparecer a chave. Com HTTPS público, passa à [verificação](#verificacao).
+O `validate` confirma a sintaxe local do `.env` e do `routes.json` opcional. O `setup` verifica o motor, testa a leitura da branch, prepara os diretórios, obtém as imagens iniciais, gera o Compose, inicia os contentores e verifica o HTTP. Se usares SSH, segue a [autorização no GitHub](#ssh) quando aparecer a chave. Com HTTPS público, passa à [verificação](#verificacao).
 
-**O primeiro arranque faz-se com `./manage.sh setup`.** O `compose.yml` inicial contém um aviso. O modelo dos três serviços está em `config/compose.yml.in`. O gestor preenche as referências das imagens e as pastas. Não acrescentes `SITE_ID`, `SSH_DIR`, `SYNC_IMAGE`, `PUBLISH_IMAGE` ou `WEB_IMAGE` ao `.env`.
+**O primeiro arranque faz-se com `./manage.sh setup`.** O `compose.yml` inicial contém um aviso. O modelo dos serviços está em `config/compose.yml.in`. O gestor preenche as referências das imagens e as pastas. Não acrescentes `SITE_ID`, `SSH_DIR`, `SYNC_IMAGE`, `PUBLISH_IMAGE` ou `WEB_IMAGE` ao `.env`.
 
 ### Se tentaste instalar a antiga versão de sistema
 
@@ -194,7 +195,7 @@ As 14 linhas são obrigatórias. Usa uma ocorrência de cada nome no formato `NO
 | `BIND_IP` | `0.0.0.0` | IPv4 local do LXC onde o motor publica a porta. O valor inicial escuta em todas as interfaces IPv4. |
 | `SPA_MODE` | `false` | Com `true`, caminhos inexistentes podem devolver `index.html`, útil para aplicações com rotas no navegador. Com `false`, a resposta normal é 404. |
 | `AUTO_UPDATE` | `true` | `true` pede o agendamento diário das imagens. `false` desativa esse agendamento. A consulta ao GitHub continua. |
-| `UPDATE_TIME` | `04:00` | Hora diária no formato de 24 horas `HH:MM`, interpretada no fuso de `TZ`. |
+| `UPDATE_TIME` | `03:00` | Hora diária no formato de 24 horas `HH:MM`, interpretada no fuso de `TZ`. |
 | `TZ` | `Europe/Lisbon` | Nome válido da base de fusos horários, por exemplo `Europe/Lisbon` ou `UTC`. |
 | `UPDATE_POLICY` | `patch` | Seleção de versões de imagens. Aceita `patch`, `minor` e `stable`. Ver secção 8. |
 | `AUTO_ROLLBACK` | `true` | Com `true`, o gestor tenta recuperar as imagens anteriores quando a aplicação de uma atualização falha. Com `false`, pode ser necessária intervenção manual. |
@@ -205,6 +206,95 @@ As 14 linhas são obrigatórias. Usa uma ocorrência de cada nome no formato `NO
 Para alterar a branch, a pasta, a porta, a frequência ou outra opção normal, edita o `.env`, corre `./manage.sh validate` e depois `./manage.sh setup`. O `restart` reutiliza os parâmetros instalados. Os comandos de chaves e `test-auth` leem o `.env` atual. Até ao novo `setup`, o serviço pode continuar a usar o repositório anterior.
 
 Para mudar **o nome do projeto ou o motor efetivo**, usa primeiro `./manage.sh uninstall` com a instalação antiga acessível. Depois altera o `.env`, valida e executa o `setup`. Haverá uma interrupção. Mudar o endereço Git, a branch ou a pasta cria uma área de publicação independente. Nessa área, o site precisa de uma primeira publicação válida.
+
+<a id="rotas"></a>
+
+## Vários repositórios na mesma porta
+
+A raiz `/` pertence sempre a `main`, o identificador interno da origem no `.env`. A branch Git dessa origem pode ter qualquer nome válido. O ficheiro [routes.example.json](routes.example.json) contém quatro rotas fictícias. Copia-o apenas se precisares de origens adicionais e edita os endereços antes de aplicar.
+
+```bash
+cp -i routes.example.json routes.json
+nano routes.json
+./manage.sh validate
+./manage.sh plan
+./manage.sh apply
+./manage.sh routes
+```
+
+Também podes começar sem ficheiro e usar o assistente `./manage.sh add docs`. Para automatizar a mesma operação, indica todos os campos obrigatórios.
+
+```bash
+./manage.sh add docs --path /docs/ \
+  --git-repo https://github.com/utilizador/documentacao.git \
+  --git-branch production --publish-dir ./dist \
+  --sync-interval 300s --spa-mode true --keep-previous 3
+```
+
+Escolhe uma das duas formas para cada rota. `add`, `enable`, `disable` e `remove` mostram o plano e aplicam imediatamente o conjunto de alterações, incluindo eventuais edições pendentes no `.env` e em `routes.json`. Usa a edição manual seguida de `plan` se quiseres rever o resultado antes de o aplicar. `add --disabled` guarda uma rota inativa. Uma rota privada nova pode pedir autorização SSH durante a operação.
+
+| Campo | Regra |
+|---|---|
+| `id` | Obrigatório e único. Entre 1 e 39 caracteres. Começa por uma letra minúscula ASCII e admite minúsculas, algarismos e hífenes. `main` fica reservado. |
+| `path` | Obrigatório, único, com barra inicial. O gestor completa a barra final. Até 512 caracteres. Cada segmento admite letras ASCII, algarismos, hífen e sublinhado. |
+| `git_repo` | Obrigatório. Endereço SSH ou HTTPS público do GitHub, terminado em `.git`, sem credenciais incorporadas. |
+| `git_branch` e `publish_dir` | Obrigatórios. Seguem as regras do `.env`. Ambos são explícitos para evitar uma seleção acidental. |
+| `enabled` | Booleano JSON, inicialmente `true`. |
+| `sync_interval` | Herda `SYNC_INTERVAL` quando omitido. O mínimo é 10 segundos. |
+| `spa_mode` | Booleano JSON. Herda `SPA_MODE` quando omitido. |
+| `keep_previous` | Inteiro entre 1 e 30. Conta as publicações anteriores, além da ativa. Herda `defaults.keep_previous`, inicialmente 1. O valor de `defaults` aplica-se também ao site principal. |
+
+O objeto exterior exige a lista `routes`. Aceita ainda `defaults` com a opção de retenção. Todas as entradas são validadas, incluindo as desativadas. Chaves JSON repetidas, campos desconhecidos, caminhos ambíguos e tipos incorretos impedem a aplicação. O ficheiro deve pertencer à conta da instalação, ser regular, ter até 1 MiB e impedir a escrita pelo grupo e pelos restantes utilizadores. Para limitar também a leitura, usa `chmod 600 routes.json`.
+
+Sem `routes.json`, a instalação de origem única mantém os três serviços. Se já existirem rotas adicionais instaladas, a ausência do ficheiro bloqueia a alteração. Restaura-o ou grava explicitamente `{"routes": []}` para remover todas. Os comandos operacionais continuam a usar o estado instalado.
+
+### Encaminhamento e aplicações SPA
+
+| Pedido | Resultado com o exemplo |
+|---|---|
+| `/about?lang=pt` | HTTP 308 para `/about/?lang=pt`. |
+| `/about-us/` | Encaminhamento da raiz. |
+| `/projetos/robotica/` | Origem `robotica`, mesmo se a origem `projetos` estiver desativada. |
+| `/docs/manual/pt` | Ficheiro existente ou índice de `docs` se a SPA estiver ativa. |
+| `/docs/.env` ou `/docs/chave.pem` | HTTP 404, mesmo em SPA. |
+| Rota ativa sem primeira publicação válida | HTTP 503 para os pedidos de conteúdo dessa rota. |
+| Rota desativada | HTTP 404. Os prefixos mais específicos mantêm a sua própria configuração. |
+| Rota removida | O caminho fica livre. O site superior poderá voltar a responder, incluindo através da sua SPA. |
+
+Cada origem ativa acrescenta `sync-<id>` e `publish-<id>`. O Nginx lê as áreas de publicação através de montagens estáveis e recebe uma nova configuração validada. Quando só muda o caminho ou a política SPA, basta recarregar o Nginx. As cópias Git, as configurações de sincronização e os segredos ficam fora dessas montagens. A remoção e a desativação conservam os dados e as chaves locais. A revogação no GitHub continua a ser manual.
+
+**Prepara o site para a subpasta.** Em `/docs/`, o endereço absoluto `/assets/app.js` pede um recurso à raiz. Usa `/docs/assets/app.js` ou uma referência relativa adequada. Numa rota profunda da SPA, `assets/app.js` pode resolver para outra pasta. Configura o caminho base do compilador e do router, verifica os URLs nos ficheiros CSS, o manifesto e o âmbito dos service workers. O gestor preserva o HTML original.
+
+**Usa o mesmo domínio apenas entre origens de confiança.** Caminhos diferentes partilham a [origem no navegador](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Same-origin_policy). JavaScript pode ler respostas de outras rotas e partilhar `localStorage`. A opção `Path` dos cookies limita o envio, mas não garante isolamento. Um [service worker](https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerContainer/register) com âmbito na raiz pode controlar páginas de várias rotas. Para entidades independentes usa subdomínios separados, cookies restritos ao anfitrião e instalações apropriadas. O suporte automático a subdomínios fica para uma versão futura.
+
+### Falhas e alterações
+
+O gestor compara o estado desejado com `.state/settings.json`. Antes da ativação, valida o Compose e executa `nginx -t` num contentor temporário sem rede. Para trocar a origem de uma rota funcional, espera até 60 segundos por uma publicação válida. Se falhar, tenta repor a configuração anterior. Uma nova rota com autenticação aceite pode ficar pendente enquanto recebe o primeiro conteúdo. A perda posterior de autorização conserva o último site válido.
+
+`status` distingue uma rota ativa, degradada, pendente, parada, indisponível ou desativada. Uma rota degradada pode responder HTTP 200 enquanto serve o último commit válido. A última consulta bem-sucedida inclui consultas sem alterações. O último erro fica disponível após a recuperação. `status --json` escreve um documento JSON com serviços, imagens, agendamento e rotas. Protege a exportação, pois contém os nomes dos repositórios e das branches.
+
+### Migrar uma instalação desta aplicação
+
+1. Guarda a versão em uso, o `.env`, o Compose gerado, `config/`, `.state/`, `repo/` e as credenciais como descrito na secção 9. Reserva uma janela de manutenção para a primeira migração.
+2. Extrai a nova versão para uma pasta de preparação. Na instalação existente, atualiza `manage.sh`, os módulos em `config/manager/`, os modelos `.in` e os auxiliares em `config/git-sync/`. Preserva os ficheiros gerados, o `compose.yml` instalado, os dados, o caminho absoluto e a conta. Não extraias o ZIP sobre a instalação ativa.
+3. Confirma os modos com `chmod +x manage.sh config/git-sync/*.sh`. Mantém as 14 variáveis existentes. Começa sem rotas adicionais.
+4. Executa `./manage.sh validate`, `./manage.sh plan` e `./manage.sh apply`. O gestor reconhece o estado antigo e conserva os identificadores de dados e chaves do site principal. A primeira alteração das montagens pode recriar os três contentores.
+5. Confirma `./manage.sh status`, `./manage.sh doctor`, o HTTP e o conteúdo da raiz. Só depois acrescenta as novas rotas.
+
+Se houver uma interrupção durante a aplicação, o gestor guarda um registo em `.state/transaction.json`. O próximo comando de gestão que use o bloqueio tenta recuperar os ficheiros e serviços anteriores. Corrige os ficheiros desejados antes de repetir `apply`. Se a recuperação automática falhar, repõe a cópia completa da versão anterior no mesmo caminho, com a mesma conta e as respetivas imagens locais. A recuperação da configuração é independente de `rollback`, que atua nas imagens.
+
+### Capacidade e retenção
+
+Uma instalação com N origens ativas executa 2 × N + 1 contentores e usa três imagens. A tabela resume um ensaio em Debian 13/WSL com Kiri 0.3.4, Git local, páginas mínimas e revisões estáveis. A memória e o CPU são somas de uma amostra de `kiri stats --no-stream` por cenário. O motor, o sistema operativo, transferências reais e picos durante as publicações exigem margem adicional.
+
+| Origens | Contentores | RAM observada | CPU observado | Consultas Git por hora a 60 s |
+|---:|---:|---:|---:|---:|
+| 1 | 3 | 18,4 MiB | 0,00% | 60 |
+| 5 | 11 | 83,2 MiB | 0,00% | 300 |
+| 10 | 21 | 164,1 MiB | 0,06% | 600 |
+| 20 | 41 | 321,5 MiB | 0,48% | 1 200 |
+
+As consultas são uma projeção nominal. Cada consulta pode envolver várias ligações. Aumenta os intervalos das origens menos alteradas. Para cada origem, reserva espaço para Git, a publicação ativa, as anteriores e a próxima cópia temporária. Com retenção 1 e páginas de 100 MiB por origem, 20 origens podem ocupar cerca de 6 000 MiB só em publicações durante cópias simultâneas. `storage` mostra os blocos ocupados pelas áreas atuais. As origens antigas ou removidas podem continuar a consumir disco. A redução da retenção pode eliminar versões anteriores logo no arranque do publicador. Mantém cópias de segurança separadas.
 
 <a id="publicacao"></a>
 
@@ -239,11 +329,15 @@ Uma ligação simbólica ou um ficheiro especial na seleção a copiar, uma chav
 
 | Caminho | Conteúdo |
 |---|---|
-| `./.env` e `./manage.sh` | Configuração editável e comando de gestão. |
+| `./.env`, `./routes.json` opcional e `./manage.sh` | Configuração editável e comando de gestão. |
 | `./compose.yml` | Ficheiro gerado. Não edites manualmente. |
 | `./config/` | Modelos do Nginx e Compose, programas de gestão e ficheiros auxiliares de SSH e Git-sync. |
 | `./repo/<site>/git/work/current` | Ligação à revisão recebida pelo Git-sync. |
 | `./repo/<site>/web/current` | Ligação à versão validada que o Nginx serve. |
+| `./repo/sources/<origem>/git/` | Cópia Git de uma origem adicional. |
+| `./repo/published/<origem>/` | Publicação independente de uma origem adicional. |
+| `./.state/nginx/nginx.conf` | Configuração ativa do Nginx, montada em modo de leitura. |
+| `./.state/sources/<origem>/` | Seleção de ficheiros e identidade de execução por origem. |
 | `./secrets/<repo>/` | Chave privada cifrada e chave pública do repositório SSH. |
 | `~/.local/share/static-web/<instalacao>/unlock.bin` | Segredo local de desbloqueio da chave, fora do projeto. |
 | `./.state/` | Parâmetros instalados, referências de imagens, informação de agendamento e estado de gestão. |
@@ -261,7 +355,7 @@ Com os valores iniciais de rede, executa no LXC os dois comandos seguintes. Se a
 curl -I http://127.0.0.1:8080/
 ```
 
-Confirma que os três serviços estão em execução e que a raiz responde com **HTTP 200**. No `status`, compara **Recebida** com **Publicada**. A segunda acrescenta o prefixo `r-` ao identificador do commit. Se a revisão recebida for `abc…`, procura `r-abc…` e a mensagem `OK` do publicador. Um HTTP 200, por si só, também pode corresponder à última versão válida depois de um erro.
+Confirma que os serviços esperados estão em execução e que a raiz responde com **HTTP 200**. No `status`, compara **Recebida** com **Publicada**. Os dois identificadores devem coincidir após a publicação. O diretório físico tem o prefixo `r-` e o publicador deve indicar `OK`. Um HTTP 200, por si só, também pode corresponder à última versão válida depois de um erro.
 
 Para testar uma alteração, faz um commit com uma pequena mudança visível no `index.html` da branch e da pasta certas. Aguarda a sincronização ou executa `./manage.sh sync`. O comando pede a sincronização e termina antes de a publicação ficar concluída. Consulta novamente o estado e verifica a alteração no site.
 
@@ -297,25 +391,35 @@ Na máquina do túnel, `localhost` aponta para a própria máquina. No LXC, `BIN
 
 Executa estes comandos na pasta da instalação, com a mesma conta. Em operações demoradas, espera que termine a operação em curso antes de iniciar outra.
 
-| Comando | Resultado |
+| Comando após `./manage.sh` | Resultado |
 |---|---|
-| `./manage.sh help` | Mostra a ajuda. Também funciona sem argumentos. |
-| `./manage.sh validate` | Valida o formato e os valores do `.env` local, sem contactar o GitHub. |
-| `./manage.sh setup` | Instala o site ou aplica alterações do `.env`, testa a branch e verifica o arranque. |
-| `./manage.sh public-key` | Mostra a chave pública já gerada para o endereço SSH atual. |
-| `./manage.sh test-auth` | Confirma a leitura da branch configurada. Não tenta escrever. |
-| `./manage.sh rotate-key` | Prepara uma chave diferente e ativa-a depois de validar a leitura. |
-| `./manage.sh start` | Inicia o site e a sincronização com a configuração instalada. |
-| `./manage.sh stop` | Para os três serviços e conserva dados e configuração. |
-| `./manage.sh restart` | Reinicia os serviços com os parâmetros instalados. |
-| `./manage.sh status` | Mostra os serviços, imagens, revisões, resultado HTTP e agendamento. |
-| `./manage.sh check-nginx` | Mostra a versão do Nginx no contentor `web` em execução, usando o motor da instalação. |
-| `./manage.sh logs` | Mostra as últimas 100 linhas por serviço e acompanha os registos. Sai com Ctrl+C. |
-| `./manage.sh sync` | Pede uma consulta imediata ao GitHub com o serviço ativo. |
-| `./manage.sh check-updates` | Descarrega e compara as imagens sem substituir os contentores. |
-| `./manage.sh update` | Procura e aplica atualizações das imagens com o serviço ativo. |
-| `./manage.sh rollback` | Com o serviço ativo, repõe o conjunto anterior de imagens, se existir. |
-| `./manage.sh uninstall` | Retira o agendamento e os contentores e elimina o registo da instalação e das versões de imagens. Conserva os dados, as chaves e as imagens locais. |
+| `help` ou sem argumentos | Apresentar a ajuda. |
+| `validate` | Validar a configuração desejada sem rede. |
+| `plan` | Prever serviços a criar, alterar e retirar, sem escrever ficheiros. |
+| `setup` | Instalar ou reaplicar a configuração e verificar o arranque. |
+| `apply` | Aplicar as alterações necessárias, com validação e recuperação. |
+| `routes` | Listar os caminhos, repositórios, branches, intervalos, estados, datas e revisões. |
+| `add ID` | Adicionar e aplicar. Consulta `add --help` para uso sem interação. |
+| `enable ID`, `disable ID` | Ativar ou desativar uma rota adicional sem perder a entrada. |
+| `remove ID` | Retirar a entrada e libertar o caminho, preservando dados e credenciais. |
+| `generate-key [ID]` | Criar ou reutilizar a chave cifrada e mostrar a parte pública. |
+| `public-key [ID]` | Mostrar a chave pública existente. |
+| `test-auth [ID]` | Confirmar acesso de leitura à branch. |
+| `rotate-key [ID]` | Testar e ativar uma nova chave após autorização. |
+| `start`, `stop`, `restart` | Iniciar, parar ou reiniciar a instalação, usando os parâmetros instalados. |
+| `status [ID] [--json]` | Consultar serviços, imagens, revisões, falhas, HTTP e agendamento. |
+| `doctor [ID]` | Diagnosticar configuração, motor, Nginx, agendamento, permissões, espaço, Git, publicação e HTTP. Contacta as origens ativas e termina com erro se houver problemas. |
+| `storage [ID]` | Mostrar o espaço ocupado por Git e pelas publicações. |
+| `check-nginx` | Mostrar a versão instalada no contentor ativo. |
+| `logs [ID]` | Seguir os registos desde as últimas 100 linhas por serviço. Com ID acompanha o par da origem. Usa Ctrl+C para terminar. |
+| `sync [ID]` | Pedir uma sincronização imediata, sem esperar pela publicação. |
+| `sync-all` | Pedir a sincronização de todas as origens ativas. |
+| `check-updates` | Descarregar e comparar as imagens sem substituir os contentores. |
+| `update` | Atualizar as imagens do projeto. |
+| `rollback` | Repor o conjunto anterior de imagens. |
+| `uninstall` | Retirar agendamento, contentores e registos de instalação e imagens. Conserva configurações locais, dados, credenciais e imagens. |
+
+Sem ID, os comandos SSH e `sync` usam `main`. As consultas sem ID abrangem a instalação. `_scheduled` é reservado ao agendador. A gestão das chaves usa os ficheiros desejados. As operações de serviço usam o estado instalado.
 
 Depois do `setup`, podes validar o Compose com `kiri compose config --quiet` ou `docker compose config --quiet` e iniciar com `kiri compose up -d` ou `docker compose up -d`. Usa a mesma pasta e o mesmo motor. As imagens estão associadas a etiquetas locais geridas pelo projeto. Usa `./manage.sh update` para as atualizar.
 
@@ -327,7 +431,7 @@ Depois do `setup`, podes validar o Compose com `kiri compose config --quiet` ou 
 
 1. No Proxmox, confirma que o LXC tem **Options → Start at boot** ativo se deve arrancar com o nó.
 2. No LXC, verifica se o motor arranca com o sistema. Para Kiri, usa `systemctl is-enabled kiri.service` e `systemctl is-active kiri.service`. Com Docker de sistema, verifica `docker.service`. Em modo rootless, confirma o serviço da conta.
-3. Os três contentores têm `restart: unless-stopped`. Deixa o site ativo. Se usaste `./manage.sh stop`, volta a iniciar com `./manage.sh start`.
+3. Os contentores têm `restart: unless-stopped`. Deixa o site ativo. Se usaste `./manage.sh stop`, volta a iniciar com `./manage.sh start`.
 4. No próximo reinício planeado, confirma o HTTP a partir da máquina do túnel antes de iniciares sessão no LXC. Depois corre `./manage.sh status` e verifica a sincronização. O agendamento das imagens tem requisitos separados.
 
 ### Conteúdos, imagens e sistema operativo
@@ -335,7 +439,7 @@ Depois do `setup`, podes validar o Compose com `kiri compose config --quiet` ou 
 | Componente | Quando muda | Como verificar |
 |---|---|---|
 | Conteúdo do site | Git-sync consulta o GitHub a cada `60s` por omissão. | `./manage.sh status` e `./manage.sh logs` |
-| Imagens de Nginx, Git-sync e Python | Com agendador disponível, diariamente às `04:00` de Lisboa por omissão. | `./manage.sh status` e registos do agendador |
+| Imagens de Nginx, Git-sync e Python | Com agendador disponível, diariamente às `03:00` de Lisboa por omissão. | `./manage.sh status` e registos do agendador |
 | Debian do LXC, Kiri ou Docker, Proxmox e scripts do projeto | Gestão separada a cargo do administrador. | Rotina de manutenção do servidor |
 
 O processo usa imagens publicadas pelos fornecedores. Não executa APT nos contentores nem garante que todas as falhas de segurança já tenham correção na série selecionada. Revê periodicamente o suporte das séries. As imagens iniciais são `nginx:1.30-trixie`, `registry.k8s.io/git-sync/git-sync:v4.8.1` e `python:3.13-slim-trixie`.
@@ -358,7 +462,7 @@ Com `AUTO_UPDATE=true`, consulta o fim de `./manage.sh status`. A opção no `.e
 
 ### Atualizar e reverter
 
-Uma atualização pode causar uma breve interrupção. O gestor verifica a resposta HTTP, a execução dos três serviços e, quando aplicável, os sinais de atividade dos serviços alterados. Com `AUTO_ROLLBACK=true`, tenta repor as imagens anteriores se a substituição falhar. Esta opção também se aplica ao comando manual `./manage.sh update`. Se o site já estiver indisponível, a atualização é adiada. Evita limpezas globais que eliminem as etiquetas de recuperação.
+Uma atualização pode causar uma breve interrupção. O gestor compara o estado anterior e posterior das rotas e dos serviços. As rotas que respondiam têm de continuar a servir o respetivo índice. Uma rota já indisponível não provoca por si só a reversão. Cada família de imagens é consultada uma vez por ciclo. Com `AUTO_ROLLBACK=true`, tenta repor as imagens anteriores se a substituição falhar. Esta opção também se aplica ao comando manual `./manage.sh update`. Se nenhuma rota estiver disponível, a atualização é adiada. Evita limpezas globais que eliminem as etiquetas de recuperação.
 
 Para verificar sem aplicar, usa `./manage.sh check-updates`. Para aplicar, usa `./manage.sh update` e confirma com `./manage.sh status`. Se precisares de repor as imagens, usa `./manage.sh rollback`. Se o problema for uma alteração no **conteúdo da página**, reverte o commit na branch do GitHub e pede `./manage.sh sync`. O rollback das imagens não altera commits nem repõe o `.env`.
 
@@ -370,7 +474,7 @@ Para verificar sem aplicar, usa `./manage.sh check-updates`. Para aplicar, usa `
 
 O gestor gera uma chave Ed25519 cifrada em `secrets/<repo>/deploy_key`. A chave pública é `deploy_key.pub`. O segredo de 64 bytes que permite o desbloqueio automático fica em `~/.local/share/static-web/<instalacao>/unlock.bin`, com permissões `0600`. O auxiliar `config/git-sync/askpass.sh` fornece a frase de desbloqueio ao OpenSSH quando necessário.
 
-A chave privada e a frase de desbloqueio não são escritas em claro no `.env` ou no Compose. Entre os três serviços, só o Git-sync recebe as duas pastas necessárias, em modo de leitura. Nenhum recebe o socket do motor. A conta que gere o serviço e quem controla o motor podem ter acesso às credenciais. Protege os dois locais e as respetivas cópias de segurança.
+A chave privada e a frase de desbloqueio não são escritas em claro no `.env` ou no Compose. Cada Git-sync privado recebe em modo de leitura apenas as duas pastas da sua credencial. Cada repositório privado tem o seu próprio par. Se duas rotas usarem o mesmo endereço SSH, partilham a chave desse repositório e a rotação afeta ambas. Nenhum recebe o socket do motor. A conta que gere o serviço e quem controla o motor podem ter acesso às credenciais. Protege os dois locais e as respetivas cópias de segurança.
 
 ### Substituir a chave sem apagar a anterior
 
@@ -382,10 +486,10 @@ A chave privada e a frase de desbloqueio não são escritas em claro no `.env` o
 
 ### Fazer uma cópia e restaurar
 
-- Guarda o ZIP da versão em uso, o `.env`, eventuais personalizações e os dados de que precisas. Não publiques uma cópia da instalação ativa no GitHub. Para manter a última publicação e o histórico local de gestão, inclui `repo/` e `.state/`. Se precisares de uma cópia consistente, usa uma janela de manutenção e `./manage.sh stop` antes da cópia. Volta a iniciar com `./manage.sh start`.
+- Guarda o ZIP da versão em uso, o `.env`, o `routes.json` se existir, eventuais personalizações e os dados de que precisas. Não publiques uma cópia da instalação ativa no GitHub. Para manter a última publicação e o histórico local de gestão, inclui `repo/` e `.state/`. Se precisares de uma cópia consistente, usa uma janela de manutenção e `./manage.sh stop` antes da cópia. Volta a iniciar com `./manage.sh start`.
 - Para reutilizar a mesma chave SSH, guarda em segurança a pasta `secrets/` e, separadamente, o segredo correspondente de `~/.local/share/static-web/`. Preserva o proprietário e as permissões. Nunca envies estes ficheiros à pessoa que gere o repositório.
 - Se o mesmo LXC e as imagens locais ainda existirem, restaura os ficheiros nos caminhos originais com a mesma conta. Confirma a configuração, o acesso e o estado. Depois de uma reposição, volta a verificar o agendamento.
-- Num LXC novo ou com outro caminho, a opção mais simples é extrair o ZIP para uma pasta nova, restaurar apenas o `.env`, correr `validate` e `setup` e autorizar uma nova Deploy Key. O Git-sync volta a obter o conteúdo. Evita reutilizar `.state/images.json` noutro motor, pois as referências podem não existir aí. Depois de testar, atualiza o destino do túnel, se for necessário, e revoga a chave antiga.
+- Num LXC novo ou com outro caminho, a opção mais simples é extrair o ZIP para uma pasta nova, restaurar o `.env` e o `routes.json` se existir, correr `validate` e `setup` e autorizar uma nova Deploy Key. O Git-sync volta a obter o conteúdo. Evita reutilizar `.state/images.json` noutro motor, pois as referências podem não existir aí. Depois de testar, atualiza o destino do túnel, se for necessário, e revoga a chave antiga.
 - Se perderes o ficheiro `unlock.bin`, restaura a cópia correspondente ou usa `./manage.sh rotate-key` e autoriza a nova chave. O desbloqueio depende do caminho da instalação. Mover apenas a pasta do projeto não transfere o segredo.
 
 ### Retirar o site
@@ -416,11 +520,22 @@ Revogar a chave no GitHub impede futuras leituras com essa chave. **O Nginx pode
 
 ### Testes locais
 
+Usa uma cópia de desenvolvimento em Linux. Os testes unitários usam dados fictícios e pastas temporárias. A descoberta também executa verificações de Compose e Nginx quando encontra os executáveis necessários. Se o ficheiro de tipos MIME estiver noutro local, indica o caminho com `NGINX_MIME`.
+
 ```bash
 python3 -B tests/test_service.py
+python3 -B -m unittest discover -s tests -v
+git diff --check
 ```
 
-Os sete testes usam pastas temporárias e cobrem a seleção da pasta, exclusões, recuperação após falhas, ligações simbólicas, deteção de chaves, escolha de versões e uma reversão simulada. Não precisam de rede nem de acesso a contentores. Para verificar a instalação real, usa o `setup`, o `status`, um commit de teste e os pedidos HTTP da secção 6.
+Para integração, usa exclusivamente um motor de testes isolado. Disponibiliza previamente as três imagens iniciais, Python, Git, OpenSSH e outra versão de Nginx para o ensaio de reversão. O teste utiliza um nome aleatório, uma porta de loopback livre, `AUTO_UPDATE=false` e repositórios temporários. Substitui o acesso remoto por cópias Git locais. A autorização real de uma Deploy Key no GitHub e o arranque do LXC precisam de validação separada.
+
+```bash
+KIRI_TEST_ENGINE=docker KIRI_TEST_NGINX=nginx:1.30.8-trixie python3 -B -m unittest discover -s tests -v
+KIRI_TEST_ENGINE=kiri KIRI_TEST_NGINX=nginx:1.30.8-trixie python3 -B -m unittest discover -s tests -v
+```
+
+A distribuição é criada a partir de uma pasta de desenvolvimento com o Compose inicial, através de `python3 -B tools/package.py`. Verifica o ZIP e inclui apenas os ficheiros públicos enumerados no programa.
 
 ### Referências
 

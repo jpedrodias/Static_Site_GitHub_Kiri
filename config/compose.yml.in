@@ -1,18 +1,23 @@
-# Gerido por ./manage.sh. Edite .env e execute ./manage.sh setup.
+# Gerido por ./manage.sh. Edita .env e routes.json e executa ./manage.sh apply.
 name: "static-web-${PROJECT_NAME}"
 x-common: &common
   restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
-  security_opt: ["no-new-privileges:true"]
+  security_opt: ["no-new-privileges=true"]
   tmpfs:
     - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
 
 services:
-  sync:
+# @SOURCE@
+  sync${SUFFIX}:
     <<: *common
+    labels:
+      static-site.code: "${SYNC_CODE}"
     pull_policy: never
     image: "${SYNC_IMAGE}"
+    entrypoint: ["/bin/sh", "/etc/site-sync/observe.sh"]
+    command: []
     user: "${RUN_UID}:${RUN_GID}"
     environment:
       GITSYNC_REPO: "${GIT_REPO}"
@@ -20,6 +25,7 @@ services:
       GITSYNC_ROOT: /git/work
       GITSYNC_LINK: current
       GITSYNC_TOUCH_FILE: /git/synced
+      GITSYNC_VERBOSE: "2"
       GITSYNC_DEPTH: "1"
       GITSYNC_SUBMODULES: "off"
       GITSYNC_FILTER: "${PARTIAL_FILTER}"
@@ -32,23 +38,18 @@ services:
       GITSYNC_SYNC_TIMEOUT: 5m
       GITSYNC_SYNC_ON_SIGNAL: SIGHUP
       GITSYNC_GIT_GC: auto
-      GITSYNC_SSH_KEY_FILE: /run/site-ssh/deploy_key
-      SSH_ASKPASS: /etc/site-sync/askpass.sh
-      SSH_ASKPASS_REQUIRE: "force"
-      SITE_KEY_SEED: /run/site-seed/unlock.bin
-      LC_ALL: C
-      GITSYNC_SSH_KNOWN_HOSTS: "true"
-      GITSYNC_SSH_KNOWN_HOSTS_FILE: /etc/site-sync/known_hosts
-      GIT_SSH_COMMAND: "ssh -F /dev/null -o BatchMode=no -o PreferredAuthentications=publickey -o PasswordAuthentication=no -o KbdInteractiveAuthentication=no -o NumberOfPasswordPrompts=1 -o IdentitiesOnly=yes -o IdentityAgent=none -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=15"
-      GIT_TERMINAL_PROMPT: "0"
+${SSH_ENV}      GIT_TERMINAL_PROMPT: "0"
     volumes:
-      - "./repo/${SITE_ID}/git:/git"
-      - "./config/git-sync:/etc/site-sync:ro"
-      - "./.state/passwd:/etc/passwd:ro"
+      - "${GIT_TREE}:/git"
+      - "./config/git-sync/observe.sh:/etc/site-sync/observe.sh:ro"
+      - "./.state/sources/${SITE_ID}/sparse-checkout:/etc/site-sync/sparse-checkout:ro"
+      - "./.state/sources/${SITE_ID}/passwd:/etc/passwd:ro"
 ${SSH_MOUNTS}
 
-  publish:
+  publish${SUFFIX}:
     <<: *common
+    labels:
+      static-site.code: "${PUBLISH_CODE}"
     pull_policy: never
     image: "${PUBLISH_IMAGE}"
     user: "${RUN_UID}:${RUN_GID}"
@@ -56,28 +57,29 @@ ${SSH_MOUNTS}
     entrypoint: ["python3", "-I", "-B", "-u", "/opt/publish.py"]
     command: []
     environment:
+      KEEP_PREVIOUS: "${KEEP}"
       PUBLISH_DIR: "${PUBLISH_DIR}"
     volumes:
-      - "./repo/${SITE_ID}/git:/git:ro"
-      - "./repo/${SITE_ID}/web:/web"
+      - "${GIT_TREE}:/git:ro"
+      - "${WEB_TREE}:/web"
       - "./config/manager/publish.py:/opt/publish.py:ro"
 
+# @SOURCE@
   web:
     <<: *common
-    labels:
-      static-site.spa-mode: "${SPA_MODE}"
     pull_policy: never
     image: "${WEB_IMAGE}"
     user: "101:101"
-    entrypoint: ["nginx", "-g", "daemon off;"]
+    entrypoint: ["nginx", "-c", "/etc/site-nginx/nginx.conf", "-g", "daemon off;"]
     command: []
     ports:
       - "${BIND_IP}:${HTTP_PORT}:8080"
     volumes:
       - "./repo/${SITE_ID}/web:/srv/site:ro"
-      - "./config/nginx/nginx.conf:/etc/nginx/nginx.conf:ro"
+      - "./repo/published:/srv/routes:ro"
+      - "./.state/nginx:/etc/site-nginx:ro"
     healthcheck:
-      test: ["CMD-SHELL", "test -s /srv/site/current/index.html && nginx -t -q"]
+      test: ["CMD", "nginx", "-t", "-q", "-c", "/etc/site-nginx/nginx.conf"]
       interval: 30s
       timeout: 5s
       retries: 3

@@ -48,6 +48,15 @@ class Site(unittest.TestCase):
         self.assertEqual(self.index(),"b")
         self.assertEqual({x.name for x in (self.web/"current").iterdir()},{"index.html","app.js"})
 
+    def test_retention(self):
+        for rev in "bcde":
+            self.checkout(rev)
+            (self.public/"routes.json").write_text("{}")
+            publish.publish(self.work, self.web, "./public_html", keep=2)
+        self.assertEqual(len(list(self.web.glob("r-*"))), 3)
+        self.assertFalse((self.web/"current/routes.json").exists())
+        self.assertEqual(self.index(), "e")
+
     def test_missing_and_recovery(self):
         self.checkout("b")
         (self.public/"index.html").unlink()
@@ -72,13 +81,13 @@ class Site(unittest.TestCase):
 
     def test_no_keys(self):
         self.checkout("b")
-        (self.public/"example.txt").write_text(" "*131070+"-----BEGIN OPENSSH PRIVATE KEY-----")
+        (self.public/"example.txt").write_text(" "*131070+"-----BEGIN OPENSSH "+"PRIVATE KEY-----")
         with self.assertRaises(publish.Invalid):self.go()
         self.assertEqual(self.index(),"a")
 
     def test_scope_and_validation(self):
         path = self.temp/"site.env"
-        base = (project.ROOT/".env").read_text().replace("proprietario/projeto","example/site")
+        base = (project.ROOT/".env_example").read_text().replace("proprietario/projeto","example/site")
         def parse(value):
             path.write_text(value)
             return project.Project(project.read_env(path))
@@ -97,7 +106,7 @@ class Site(unittest.TestCase):
         new = {"web":{"ref":"candidate"}}
         p = types.SimpleNamespace(store=self.temp/"images.json",env={"AUTO_ROLLBACK":"true"})
         project.save(p.store,{"current":old})
-        with patch.object(images,"http_ok",return_value=True), patch.object(images,"apply") as launch, \
+        with patch.object(images,"baseline",return_value={"http":{"main"}}), patch.object(images,"apply") as launch, \
              patch.object(images,"ready",side_effect=[False,True]):
             with self.assertRaises(project.Problem):
                 images.deploy(p,{"current":old},new,True)

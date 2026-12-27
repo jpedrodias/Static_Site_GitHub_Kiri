@@ -5,7 +5,8 @@ events { worker_connections 1024; }
 http {
     include /etc/nginx/mime.types;
     default_type application/octet-stream;
-    access_log /dev/stdout;
+    log_format site '$remote_addr $request_method $uri $status';
+    access_log /dev/stdout site;
     server_tokens off;
     sendfile on;
     client_body_temp_path /tmp/client;
@@ -32,8 +33,8 @@ http {
         if ($request_method !~ ^(GET|HEAD)$) { return 405; }
         location ~ (^|/)\. { return 404; }
         location ~* \.(key|pem|p12|pfx|kdbx|sql|bak|env|cred|conf|orig|swp|log)(/|$) { return 404; }
-        location = /index.html { try_files $uri =503; }
-        location = / { try_files /index.html =503; }
-        location / { try_files $uri $uri/ @FALLBACK@; }
+        # Rejeitar segmentos ambíguos antes de a URI normalizada mudar de rota.
+        if ($request_uri ~* "^[^?]*(%2f|%5c|%00|%2e|/\.\.?(/|\?|$))") { return 400; }
+@LOCATIONS@
     }
 }

@@ -1,11 +1,13 @@
 """Atualizações de imagens por projeto. Apenas as referências locais aprovadas são executadas."""
 import http.client
+from concurrent.futures import ThreadPoolExecutor
 import json
 import re
 import subprocess as sp
 import time
 import urllib.request
 from project import Problem, save
+from render import COMPOSE
 
 REMOTE = {"web":"nginx", "publish":"python", "sync":"registry.k8s.io/git-sync/git-sync"}
 DEFAULT = {"web":"1.30-trixie","publish":"3.13-slim-trixie","sync":"v4.8.1"}
@@ -67,40 +69,87 @@ def get_state(p,initial=False):
     return data
 
 
-def apply(p,images):
-    p.write_compose(images)
-    p.compose(images,"config","--quiet")
-    p.compose(images,"up","-d","--pull","never","--no-build")
+def apply(p, images):
+    from deployment import install_images
+    install_images(p, images)
 
 
-def http_ok(p):
+def http_status(p, path="/", index=None):
     host = p.env["BIND_IP"]
     conn = http.client.HTTPConnection("127.0.0.1" if host=="0.0.0.0" else host,
-                                      int(p.env["HTTP_PORT"]),timeout=3)
+                                      int(p.env["HTTP_PORT"]), timeout=3)
     try:
-        conn.request("GET","/")
-        r = conn.getresponse()
-        return r.status==200 and bool(r.read(1))
-    except (OSError,http.client.HTTPException):
-        return False
+        conn.request("GET", path)
+        response = conn.getresponse()
+        if response.status == 200:
+            sample = response.read(4096)
+            if not sample:
+                return 0
+            if index is not None:
+                with index.open("rb") as file:
+                    if sample != file.read(4096):
+                        return 0
+        return response.status
+    except (OSError, http.client.HTTPException):
+        return 0
     finally:
         conn.close()
 
-def ready(p,images,changed=(),since=0,seconds=75):
-    limit = time.monotonic()+seconds
+
+def http_ok(p):
+    return http_status(p) == 200
+
+
+def probes(p, *, compare=False):
+    sites = p.enabled_sites
+    def probe(site):
+        index = site.web / "current/index.html" if compare else None
+        return http_status(p, site.path, index)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return dict(zip((s.key for s in sites), pool.map(probe, sites)))
+
+
+def running(p, file=None):
+    rows = p.compose(None, "ps", "--status", "running", "--services", file=file, capture=True, timeout=20)
+    return set(rows.splitlines())
+
+
+def stamp(path):
+    try:
+        return path.lstat().st_mtime_ns
+    except FileNotFoundError:
+        return 0
+
+
+def last_ok(site):
+    return max(stamp(site.git / "sync-ok"), stamp(site.git / "synced"))
+
+
+def baseline(p):
+    return {"http": {k for k, code in probes(p).items() if code == 200},
+            "running": running(p),
+            "sync": {s.key for s in p.enabled_sites if last_ok(s) > stamp(s.git / "sync-error")}}
+
+
+def ready(p, images, changed=(), since=0, seconds=75, before=None):
+    limit = time.monotonic() + seconds
     passes = 0
-    while time.monotonic()<limit:
-        flags = {"publish":p.data/"web"/".status","sync":p.data/"git"/"synced"}
-        fresh = all(flags[s].exists() and flags[s].lstat().st_mtime_ns>=since
-                    for s in changed if s in flags)
-        if fresh and http_ok(p):
-            ids = p.compose(images,"ps","--status","running","-q",capture=True,timeout=20).splitlines()
-            if len(set(ids))==len(images):
-                passes += 1
-                if passes>=2:
-                    return True
-            else:
-                passes = 0
+    required = p.services if before is None else before["running"] & p.services
+    targets = {s.key for s in p.enabled_sites} if before is None else before["http"]
+    while time.monotonic() < limit:
+        codes = probes(p, compare=True)
+        good = all(codes.get(key) == 200 for key in targets)
+        for site in p.enabled_sites:
+            if site.key not in targets:
+                continue
+            if "publish" in changed and "publish"+site.suffix in required:
+                good &= stamp(site.web / ".status") >= since
+            if "sync" in changed and (before is None or site.key in before["sync"]):
+                good &= last_ok(site) >= since
+        if good and required <= running(p):
+            passes += 1
+            if passes >= 2:
+                return True
         else:
             passes = 0
         time.sleep(2)
@@ -113,22 +162,25 @@ def deploy(p,data,target,automatic):
     if not changed:
         print("As imagens estão atualizadas.")
         return
-    if not http_ok(p) and automatic:
-        raise Problem("O site já não responde em /. Atualização automática adiada.")
+    before = baseline(p)
+    if not before["http"] and automatic:
+        raise Problem("Nenhuma rota disponível. Atualização adiada.")
     start = time.time_ns()
     try:
         apply(p,target)
-        if not ready(p,target,changed,start):
+        if not ready(p,target,changed,start,before=before):
             raise Problem("Falhou a verificação de HTTP ou dos contentores após a alteração.")
     except (Problem,sp.SubprocessError,OSError,KeyboardInterrupt):
         if p.env["AUTO_ROLLBACK"]=="true" or not automatic:
             print("A restaurar as imagens anteriores.")
             apply(p,old)
-            if not ready(p,old,seconds=45):
+            if not ready(p,old,seconds=45,before=before):
                 raise Problem("A reposição requer atenção. Consulte ./manage.sh status e logs.")
-            print("Imagens anteriores repostas. O site responde em /.")
+            print("Imagens anteriores repostas. Rotas verificadas.")
         else:
-            save(p.store,{"current":target,"previous":old})
+            config = COMPOSE.read_text()
+            if all(f'image: "{im["ref"]}"' in config for im in target.values()):
+                save(p.store,{"current":target,"previous":old})
         raise
     save(p.store,{"current":target,"previous":old})
     print("Publicação verificada. Imagens alteradas: "+", ".join(changed))
