@@ -2,6 +2,8 @@
 import os
 import re
 import shutil
+import signal
+import sys
 import stat
 import tempfile
 import time
@@ -14,7 +16,7 @@ BAD_EXT = (".key", ".pem", ".p12", ".pfx", ".kdbx", ".sql", ".bak", ".env",
 DENIED = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "known_hosts", "authorized_keys",
           "credentials", "credentials.json", "deploy_key", "secrets", "secrets.json",
           "compose.yml", "compose.yaml", "docker-compose.yml", "docker-compose.yaml",
-          "dockerfile", "manage.sh", "web.config", "htpasswd"}
+          "dockerfile", "manage.sh", "routes.json", "unlock.bin", "web.config", "htpasswd"}
 PRIVATE = re.compile(rb"-----BEGIN (?:[A-Z0-9 ]{1,60} )?PRIVATE KEY-----")
 
 
@@ -88,7 +90,7 @@ def copy_public(src_fd, out):
             raise Invalid("ligação simbólica ou ficheiro especial na pasta pública")
 
 
-def publish(work, web, folder):
+def publish(work, web, folder, keep=1):
     rev = revision(work)
     relative = components(folder)
     name = "r-" + rev.name
@@ -119,12 +121,16 @@ def publish(work, web, folder):
     finally:
         os.close(src_fd)
     print(f"Publicado {rev.name}", flush=True)
-    # Conserva também o último conjunto de ficheiros para pedidos em curso.
+    prune(web, name, keep)
+    return rev.name
+
+
+def prune(web, name, keep):
+    # A publicação ativa fica sempre fora da contagem.
     old = sorted((p for p in web.glob("r-*") if p.name != name and SHA.fullmatch(p.name[2:])),
                  key=lambda p: p.stat().st_mtime, reverse=True)
-    for p in old[1:]:
+    for p in old[keep:]:
         shutil.rmtree(p, ignore_errors=True)
-    return rev.name
 
 
 def run():
@@ -132,6 +138,11 @@ def run():
     work, web = Path("/git/work"), Path("/web")
     folder = os.environ["PUBLISH_DIR"]
     components(folder)
+    keep = int(os.environ.get("KEEP_PREVIOUS", "1"))
+    if not 1 <= keep <= 30:
+        raise Invalid("Retenção inválida.")
+    if (web / "current").is_symlink():
+        prune(web, os.readlink(web / "current"), keep)
     previous = ""
     for folder_tmp in web.glob(".build-*"):
         shutil.rmtree(folder_tmp, ignore_errors=True)
@@ -140,7 +151,7 @@ def run():
             if not (work / "current").is_symlink():
                 message = "À espera da primeira sincronização."
             else:
-                message = "OK " + publish(work, web, folder)
+                message = "OK " + publish(work, web, folder, keep)
         except (Invalid, OSError, RecursionError) as exc:
             detail = str(exc) if isinstance(exc, Invalid) else type(exc).__name__
             message = "Revisão recusada. " + detail
@@ -149,9 +160,13 @@ def run():
             tmp = web / ".status.tmp"
             tmp.write_text(message + "\n", encoding="utf-8")
             tmp.replace(web / ".status")
+            if message.startswith("Revisão recusada"):
+                tmp.write_text(message + "\n", encoding="utf-8")
+                tmp.replace(web / ".last-error")
             previous = message
         time.sleep(2 if message.startswith("OK ") else 5)
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     run()

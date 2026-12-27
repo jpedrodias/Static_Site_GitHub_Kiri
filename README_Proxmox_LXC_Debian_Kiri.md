@@ -28,6 +28,12 @@ Se o LXC já existe, verifica estas opções sem o recriar. Depois de alterar **
 
 No cenário deste projeto, a máquina do Cloudflare Tunnel precisa de alcançar o IP do LXC na porta TCP do site, por omissão `8080`. O LXC precisa de saída HTTPS para obter pacotes, imagens e atualizações. Para um repositório por SSH, precisa também de saída TCP para `github.com` na porta `22`.
 
+### Dimensionar uma instalação com várias rotas
+
+O Nginx usa uma única porta TCP, mesmo com várias origens. No Cloudflare Tunnel basta encaminhar o domínio para a porta do LXC. Cada origem ativa acrescenta dois contentores ao Nginx comum. Com 1, 5, 10 e 20 origens são 3, 11, 21 e 41 contentores. Verifica a capacidade do armazenamento, os limites de memória e o número de processos permitidos no LXC.
+
+Num ensaio com 20 origens pequenas em Debian/WSL, os 41 contentores somaram cerca de 322 MiB em repouso. Reserva margem para o motor, o Debian, os downloads e a cópia simultânea dos sites. Os [resultados e limites do ensaio](README.md#rotas) servem de referência inicial. Confirma os valores reais com `kiri stats --no-stream`, `df -h` e `./manage.sh storage`. Antes de reduzir recursos, observa um ciclo de publicação e atualização das imagens.
+
 ## 2. Atualizar o Debian como root
 
 Abre **LXC → Console**, entra como `root` e verifica o ambiente.
@@ -218,6 +224,25 @@ cd ~/Static_Site_GitHub_Kiri
 ```
 
 Se o site já funciona e apenas acrescentaste este guia, não precisas de repetir o `setup`. O `apt upgrade` do LXC passa a poder atualizar o pacote Kiri. Uma atualização do motor pode interromper os contentores por instantes. O comando `./manage.sh update` trata das imagens do site, independentemente da manutenção do Debian.
+
+### Adicionar repositórios na mesma instalação
+
+Migra uma instalação existente segundo o [procedimento do guia principal](README.md#rotas), preservando o `.env` e o caminho da pasta. Para configurar rotas adicionais, edita os exemplos fictícios antes de aplicar. O ficheiro é opcional.
+
+```bash
+cp -i routes.example.json routes.json
+chmod 600 routes.json
+nano routes.json
+./manage.sh validate
+./manage.sh plan
+./manage.sh apply
+./manage.sh routes
+./manage.sh doctor
+```
+
+Autoriza uma Deploy Key de leitura para cada repositório privado. Testa cada rota no LXC e na máquina do túnel, incluindo um ficheiro CSS ou JavaScript. Depois de um reinício planeado, confirma o acesso antes de iniciares sessão, a execução de cada par de serviços, o estado das rotas e o agendamento. Os contentores têm `restart: unless-stopped`. Uma rota sem publicação válida devolve HTTP 503 sem bloquear os restantes sites.
+
+O exemplo de configuração agenda as imagens às **03h00** em `Europe/Lisbon`. O procedimento opcional da secção seguinte usa as **04h00** para os pacotes do Debian. Mantém uma margem entre as tarefas e confirma os horários reais da instalação. O Git-sync consulta cada origem segundo o intervalo dessa rota.
 
 ## 10. Atualizar o Debian diariamente às 04h00 (opcional)
 

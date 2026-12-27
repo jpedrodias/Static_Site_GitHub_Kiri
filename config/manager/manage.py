@@ -1,64 +1,46 @@
-"""Comandos para uma instalação gerida pela conta que executa o motor."""
+"""Comandos da conta que gere a instalação."""
+import argparse
 import contextlib
 import fcntl
-import json
 import os
 from pathlib import Path
 import re
-import shutil
-import stat
 import subprocess as sp
 import sys
-import time
-sys.path.insert(0,str(Path(__file__).resolve().parent))
-from project import ROOT, STATE, Project, Problem, read_env, atomic, save, folder, cmd
-from publish import Invalid
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import deployment
+import diagnostics
+import images
+import routes
 import schedule
-from images import apply, ready, http_ok, get_state, update
+from project import ROOT, STATE, Problem, folder
+from publish import Invalid
 
-HELP="""./manage.sh COMANDO
-  validate         Validar os valores do .env sem alterar o sistema
-  setup            Autorizar, instalar, aplicar o .env e ativar no arranque
-  public-key       Mostrar apenas a chave pública
-  test-auth        Verificar acesso à branch com a credencial do site
-  rotate-key       Preparar outra chave e ativá-la depois da autorização
-  start / stop     Iniciar ou parar o site e a sincronização
-  restart          Reiniciar a configuração instalada
-  status           Mostrar contentores, revisão, estado HTTP e atualizações
-  check-nginx      Mostrar a versão do Nginx no contentor em execução
-  logs             Seguir os logs dos três serviços (Ctrl+C para sair)
-  sync             Pedir uma sincronização imediata do conteúdo
-  check-updates    Descarregar e comparar imagens sem substituir contentores
-  update           Procurar e aplicar atualizações das imagens
-  rollback         Repor o conjunto anterior de imagens
-  uninstall        Retirar agendamento e contentores, mantendo dados e chaves
-  help             Mostrar esta ajuda
-Depois de alterar o .env, volte a executar ./manage.sh setup.
+HELP = """./manage.sh COMANDO [ID]
+  help                     Mostrar esta ajuda
+  validate / plan          Validar ou prever alterações, sem as aplicar
+  setup / apply            Instalar ou aplicar as alterações necessárias
+  routes                   Listar as rotas instaladas
+  add ID                   Adicionar uma rota (opções em add --help)
+  remove ID                Remover e libertar a rota, conservando dados e chaves
+  enable ID / disable ID   Ativar ou desativar uma rota adicional
+  generate-key [ID]        Gerar uma chave SSH ou reutilizar a existente
+  public-key [ID]          Mostrar a chave pública
+  test-auth [ID]           Verificar o acesso de leitura à branch
+  rotate-key [ID]          Preparar e testar outra chave antes de a ativar
+  start / stop / restart   Iniciar, parar ou reiniciar a instalação
+  status [ID] [--json]     Consultar serviços, revisões, HTTP e agendamento
+  doctor [ID]              Diagnosticar a instalação e o acesso ao GitHub
+  storage [ID]             Consultar a ocupação do disco
+  check-nginx              Mostrar a versão do Nginx
+  logs [ID]                Seguir os registos, Ctrl+C para terminar
+  sync [ID] / sync-all     Pedir a sincronização de uma ou de todas as origens
+  check-updates            Descarregar e comparar imagens
+  update / rollback        Atualizar ou repor imagens da instalação
+  uninstall                Retirar agendamento e contentores, conservando dados e chaves
+Sem ID, sync e os comandos SSH usam main. Os restantes comandos de consulta abrangem a instalação.
 """
-SAVED=STATE/"settings.json"
-
-
-def active(p):
-    rows = p.compose(get_state(p)["current"],"ps","--status","running","-q",capture=True,timeout=30)
-    return bool(rows.strip())
-
-
-def display(p):
-    images=get_state(p)["current"]
-    print(f"Projeto {p.unit} | {p.engine} | branch {p.env['GIT_BRANCH']}")
-    print(f"Pasta no GitHub {p.env['PUBLISH_DIR']} | dados {p.data}")
-    print(f"Porta {p.env['BIND_IP']}:{p.env['HTTP_PORT']}")
-    for service,im in images.items():
-        print(f"  {service}: {im['tag']} ({im['id'][:12]})")
-    p.compose(images,"ps","-a",check=False)
-    for label,link in (("Recebida",p.data/"git/work/current"),("Publicada",p.data/"web/current")):
-        print(label+": "+(repr(Path(os.readlink(link)).name) if link.is_symlink() else "pendente"))
-    info=p.data/"web/.status"
-    if info.exists() and stat.S_ISREG(info.lstat().st_mode):
-        with info.open("rb") as f:
-            print("Publicador:",repr(f.read(256).decode("utf-8","replace").strip()))
-    print("HTTP em /:", "OK" if http_ok(p) else "indisponível")
-    schedule.report(p)
 
 
 @contextlib.contextmanager
@@ -71,115 +53,168 @@ def lock():
         yield
 
 
-def install(p):
-    if SAVED.exists():
-        old=json.loads(SAVED.read_text())
-        if old["PROJECT_NAME"]!=p.name or old["ENGINE"]!=p.engine:
-            raise Problem("Execute uninstall antes de mudar PROJECT_NAME ou ENGINE.")
-    with lock():
-        uid,gid=p.engine_check()
-        print(f"Motor {p.engine} | UID/GID local {os.geteuid()}:{os.getegid()} | contentores de escrita {uid}:{gid}")
-        p.prepare()
-        p.authorize()
-        data=get_state(p,initial=True)
-        p.render()
-        apply(p,data["current"])
-        save(SAVED,dict(p.env,ENGINE=p.engine))
-        schedule.setup(p)
-        schedule.report(p)
-    print("A verificar o site. A primeira sincronização pode demorar.")
-    if not ready(p,data["current"],seconds=60):
-        display(p)
-        raise Problem("Serviço instalado sem resposta válida em /. Verifique ./manage.sh logs, a pasta e index.html. As tentativas vão continuar.")
-    print("Site ativo. HTTP OK. Porta",p.env["HTTP_PORT"])
+def add_values(args):
+    parser = argparse.ArgumentParser(prog="./manage.sh add", add_help=False,
+                                     usage="%(prog)s ID --path /nome/ --git-repo URL --git-branch main --publish-dir ./public_html")
+    parser.add_argument("-h", "--help", action="help", help="Mostrar opções.")
+    parser.add_argument("id")
+    for option in ("path", "git-repo", "git-branch", "publish-dir", "sync-interval"):
+        parser.add_argument("--"+option)
+    parser.add_argument("--spa-mode", choices=["true", "false"])
+    parser.add_argument("--keep-previous", type=int)
+    parser.add_argument("--disabled", action="store_true")
+    values = vars(parser.parse_args(args))
+    key = values.pop("id")
+    if values.pop("disabled"):
+        values["enabled"] = False
+    if values["spa_mode"] is not None:
+        values["spa_mode"] = values["spa_mode"] == "true"
+    for field, prompt in (("path", "Rota HTTP"), ("git_repo", "Endereço GitHub"),
+                          ("git_branch", "Branch"), ("publish_dir", "Pasta pública")):
+        if values[field] is None:
+            if not sys.stdin.isatty():
+                raise Problem("Faltam opções. Consulte ./manage.sh add --help.")
+            values[field] = input(prompt + " > ").strip()
+    return key, {k: v for k, v in values.items() if v is not None}
 
 
-def uninstall(p):
-    with lock():
-        schedule.remove(p)
-        if p.store.exists():
-            p.compose(get_state(p)["current"],"down")
-        SAVED.unlink(missing_ok=True)
-        p.store.unlink(missing_ok=True)
-    print("Serviço removido. Conservados repo/, secrets/, ficheiro local de desbloqueio e imagens. Pode revogar a chave no GitHub.")
+def permissions():
+    if not re.fullmatch(r"/[A-Za-z0-9_./-]+", str(ROOT)):
+        raise Problem("Use um caminho sem espaços, por exemplo ~/Static_Site_GitHub_Kiri.")
+    for path in (ROOT, ROOT/"manage.sh", ROOT/".env", ROOT/"config",
+                 ROOT/"config/manager", ROOT/"config/nginx", ROOT/"config/git-sync"):
+        st = path.lstat()
+        if path.is_symlink() or st.st_uid != os.geteuid() or st.st_mode & 0o002:
+            raise Problem(f"Verifique o proprietário e as permissões de {path}.")
 
 
-def main(action):
-    if action in ("help","-h","--help"):
+def sync(p, sites):
+    live = images.running(p)
+    failed = []
+    for site in sites:
+        service = "sync" + site.suffix
+        if not site.enabled or service not in live:
+            failed.append(site.key)
+            continue
+        if p.compose(None, "kill", "-s", "SIGHUP", service, check=False):
+            if p.compose(None, "restart", service, check=False):
+                failed.append(site.key)
+                continue
+        print("Sincronização pedida para", site.key)
+    if failed:
+        raise Problem("Sincronização não iniciada em " + ", ".join(failed))
+
+
+def main(action, args):
+    if action in ("help", "-h", "--help"):
         print(HELP)
         return
-    if action=="validate":
-        p=Project(read_env(ROOT/".env"))
-        print("Configuração válida.",p.name,p.env["PUBLISH_DIR"],"via","SSH" if p.private else "HTTPS")
+    as_json = action == "status" and "--json" in args
+    if as_json:
+        args.remove("--json")
+    edit = action in ("enable", "disable", "remove", "add")
+    auth = action in ("generate-key", "public-key", "test-auth", "rotate-key")
+    values = None
+    if action == "add":
+        key, values = add_values(args)
+    else:
+        if len(args) > 1 or (args and not (edit or auth or action in
+                                         ("sync", "status", "logs", "storage", "doctor"))):
+            raise Problem("Argumentos inválidos. Consulte ./manage.sh help.")
+        key = args[0] if args else None
+    if edit and not key:
+        raise Problem("Indique o identificador da rota.")
+    if action in ("validate", "plan"):
+        old = routes.installed()
+        p = routes.desired(old)
+        if action == "plan":
+            return deployment.plan(p, old)
+        print("Configuração válida.", p.name, "| origens ativas", len(p.enabled_sites))
         return
-    if not re.fullmatch(r"/[A-Za-z0-9_./-]+",str(ROOT)):
-        raise Problem("Use um caminho sem espaços, por exemplo ~/Static_Site_GitHub_Kiri.")
-    for path in (ROOT,ROOT/"manage.sh",ROOT/".env",ROOT/"config",
-                 ROOT/"config/manager",ROOT/"config/nginx",ROOT/"config/git-sync"):
-        st=path.lstat()
-        if path.is_symlink() or st.st_uid!=os.geteuid() or st.st_mode & 0o002:
-            raise Problem(f"Extraia a versão User como utilizador atual numa pasta nova. Verifique o proprietário e as permissões de {path}.")
-    folder(STATE,0o700)
-    if action in ("setup","public-key","test-auth","rotate-key"):
-        p=Project(read_env(ROOT/".env"))
-        if action=="setup":
-            return install(p)
-        if action=="public-key":
-            return p.show_key()
-        with lock():
-            p.prepare()
-            if action=="rotate-key":
-                return p.authorize(True)
-            return p.test_auth()
-    if not SAVED.exists():
-        raise Problem("Execute ./manage.sh setup para instalar o serviço.")
-    p=Project(json.loads(SAVED.read_text()))
-    if action=="uninstall":
-        return uninstall(p)
-    if action=="status":
-        return display(p)
-    images=get_state(p)["current"]
-    if action=="check-nginx":
-        p.compose(images,"exec","-T","web","nginx","-v")
-        return
-    if action=="logs":
-        p.compose(images,"logs","-f","--tail","100",timeout=None)
-        return
+    if action == "doctor":
+        return diagnostics.doctor(routes.installed(), key)
+    permissions()
+    folder(STATE, 0o700)
+    if action in ("status", "routes", "storage", "logs", "check-nginx"):
+        p = routes.installed()
+        if not p:
+            raise Problem("Execute ./manage.sh setup para instalar o serviço.")
+        if deployment.JOURNAL.exists():
+            print("Aplicação em curso ou interrompida. Verifique com doctor.", file=sys.stderr)
+        if action in ("status", "routes"):
+            return diagnostics.display(p, key, as_json=as_json, compact=action == "routes")
+        if action == "storage":
+            return diagnostics.storage(p, key)
+        if action == "check-nginx":
+            return p.compose(None, "exec", "-T", "web", "nginx", "-v")
+        services = []
+        if key:
+            site = diagnostics.select(p, key)[0]
+            if not site.enabled:
+                raise Problem("A rota está desativada.")
+            services = ["sync"+site.suffix, "publish"+site.suffix]
+        return p.compose(None, "logs", "-f", "--tail", "100", *services, timeout=None)
+
     with lock():
-        if action in ("start","restart"):
+        deployment.recover()
+        old = routes.installed()
+        if action in ("setup", "apply") or edit or auth:
+            p = routes.desired(old)
+            if auth:
+                site = diagnostics.select(p, key or "main")[0]
+                if action == "public-key":
+                    return site.show_key()
+                site.prepare()
+                if action == "generate-key":
+                    if not site.private:
+                        raise Problem("HTTPS público não usa uma Deploy Key.")
+                    site.generate("deploy_key")
+                    return site.show_key()
+                if action == "rotate-key":
+                    return site.authorize(True)
+                return site.test_auth()
+            if edit:
+                doc = routes.change(p.document, action, key, values)
+                p = routes.desired(old, doc)
+                deployment.plan(p, old)
+            return deployment.install(p, old, setup=action == "setup", editing=edit)
+        if not old:
+            raise Problem("Execute ./manage.sh setup para instalar o serviço.")
+        p = old
+        if action == "uninstall":
+            schedule.remove(p)
+            p.compose(None, "down")
+            routes.SAVED.unlink(missing_ok=True)
+            p.store.unlink(missing_ok=True)
+            print("Serviço removido. Conservados dados, chaves e imagens locais.")
+        elif action in ("start", "restart"):
             p.engine_check()
-            apply(p,images)
-            if action=="restart":
-                p.compose(images,"restart")
-        elif action=="stop":
-            p.compose(images,"stop")
-        elif action=="sync":
-            if not active(p):
-                raise Problem("Serviço parado. Execute ./manage.sh start.")
-            if p.compose(images,"kill","-s","SIGHUP","sync",check=False):
-                p.compose(images,"restart","sync")
-            print("Sincronização pedida. Consulte ./manage.sh status ou logs.")
-        elif action in ("_scheduled","update","check-updates","rollback"):
-            if action=="_scheduled":
-                if p.env["AUTO_UPDATE"]!="true" or not schedule.due(p) or not active(p):
+            p.compose(None, *deployment.UP)
+            if action == "restart":
+                p.compose(None, "restart")
+        elif action == "stop":
+            p.compose(None, "stop")
+        elif action in ("sync", "sync-all"):
+            sync(p, p.enabled_sites if action == "sync-all" else diagnostics.select(p, key or "main"))
+        elif action in ("_scheduled", "update", "check-updates", "rollback"):
+            if action == "_scheduled":
+                if p.env["AUTO_UPDATE"] != "true" or not schedule.due(p) or not images.running(p):
                     return
-            if action!="check-updates" and not active(p):
+            if action != "check-updates" and not images.running(p):
                 raise Problem("Inicie o serviço antes de atualizar ou reverter.")
             p.engine_check()
-            update(p,action)
+            images.update(p, action)
         else:
             raise Problem("Comando desconhecido. Execute ./manage.sh help.")
 
 
-if __name__=="__main__":
+if __name__ == "__main__":
     os.umask(0o077)
     try:
-        if len(sys.argv)>2:
-            raise Problem("Use ./manage.sh help para consultar os comandos.")
-        main(sys.argv[1] if len(sys.argv)>1 else "help")
+        main(sys.argv[1] if len(sys.argv)>1 else "help", sys.argv[2:])
     except KeyboardInterrupt:
-        print("\nOperação interrompida.",file=sys.stderr)
+        print("\nOperação interrompida.", file=sys.stderr)
         sys.exit(130)
-    except (Problem,Invalid,OSError,sp.SubprocessError,ValueError,KeyError) as exc:
-        print("Erro:",exc,file=sys.stderr)
+    except (Problem, Invalid, OSError, sp.SubprocessError, ValueError, KeyError, EOFError) as exc:
+        print("Erro:", exc, file=sys.stderr)
         sys.exit(1)

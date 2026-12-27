@@ -143,3 +143,11 @@ def due(p):
     atomic(stamp,today)
     print(now.isoformat(),"Verificação de imagens.")
     return True
+
+def healthy(p):
+    if installed() == "cron":
+        result = quiet("crontab", "-l")
+        return (result is not None and result.returncode == 0
+                and f"{ROOT}/manage.sh _scheduled " in result.stdout
+                and (not Path("/run/systemd/system").is_dir() or ok("systemctl", "is-active", "--quiet", "cron.service")))
+    return installed() == "user" and ok("systemctl", "--user", "is-active", "--quiet", p.unit+"-user-update.timer")
