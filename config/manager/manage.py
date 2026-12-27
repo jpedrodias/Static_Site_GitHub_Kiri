@@ -8,7 +8,17 @@ import re
 import subprocess as sp
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+manager_dir = Path(__file__).absolute().parent
+if manager_dir.is_symlink() or any(path.is_symlink() for path in manager_dir.glob("*.py")):
+    sys.exit("Erro: verifique as ligações simbólicas e as permissões dos módulos do gestor.")
+sys.path.insert(0, str(manager_dir))
+import project
+
+UPGRADES = ("check-upgrade", "upgrade", "rollback-upgrade")
+# Também permite executar o gestor de um pacote novo na pasta de uma instalação antiga.
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] in UPGRADES:
+    project.set_root(Path.cwd())
+
 import deployment
 import diagnostics
 import images
@@ -38,6 +48,9 @@ HELP = """./manage.sh COMANDO [ID]
   sync [ID] / sync-all     Pedir a sincronização de uma ou de todas as origens
   check-updates            Descarregar e comparar imagens
   update / rollback        Atualizar ou repor imagens da instalação
+  check-upgrade            Comparar a aplicação com o GitHub ou um ZIP, sem aplicar
+  upgrade                  Atualizar a aplicação e verificar as rotas (ver upgrade --help)
+  rollback-upgrade         Repor a aplicação anterior a partir da cópia local
   uninstall                Retirar agendamento e contentores, conservando dados e chaves
 Sem ID, sync e os comandos SSH usam main. Os restantes comandos de consulta abrangem a instalação.
 """
@@ -50,7 +63,7 @@ def lock():
             fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
             raise Problem("Já existe uma operação de gestão em curso.") from None
-        yield
+        yield f.fileno()
 
 
 def add_values(args):
@@ -109,6 +122,19 @@ def main(action, args):
     if action in ("help", "-h", "--help"):
         print(HELP)
         return
+    if action in UPGRADES:
+        import upgrade
+        options = upgrade.arguments(action, args)
+        permissions()
+        upgrade.require_installation()
+        if action == "check-upgrade":
+            return upgrade.check(options)
+        with lock() as fd:
+            upgrade.recover()
+            deployment.recover()
+            if action == "rollback-upgrade":
+                return upgrade.rollback()
+            return upgrade.install(options, fd)
     as_json = action == "status" and "--json" in args
     if as_json:
         args.remove("--json")
@@ -139,7 +165,7 @@ def main(action, args):
         p = routes.installed()
         if not p:
             raise Problem("Execute ./manage.sh setup para instalar o serviço.")
-        if deployment.JOURNAL.exists():
+        if deployment.JOURNAL.exists() or (STATE/"upgrade-pending.json").exists():
             print("Aplicação em curso ou interrompida. Verifique com doctor.", file=sys.stderr)
         if action in ("status", "routes"):
             return diagnostics.display(p, key, as_json=as_json, compact=action == "routes")
@@ -156,6 +182,9 @@ def main(action, args):
         return p.compose(None, "logs", "-f", "--tail", "100", *services, timeout=None)
 
     with lock():
+        if (STATE/"upgrade-pending.json").exists():
+            import upgrade
+            upgrade.recover()
         deployment.recover()
         old = routes.installed()
         if action in ("setup", "apply") or edit or auth:

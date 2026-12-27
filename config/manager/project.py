@@ -16,9 +16,15 @@ import shlex
 
 from publish import components, Invalid
 
-ROOT = Path(__file__).resolve().parents[2]
-STATE = ROOT / ".state"
-KNOWN = ROOT / "config/git-sync/known_hosts"
+def set_root(root):
+    """Selecionar a instalação antes de importar os módulos que usam estes caminhos."""
+    global ROOT, STATE, KNOWN
+    ROOT = root
+    STATE = ROOT / ".state"
+    KNOWN = ROOT / "config/git-sync/known_hosts"
+
+
+set_root(Path(__file__).resolve().parents[2])
 VALUES = {"PROJECT_NAME", "GIT_REPO", "GIT_BRANCH", "SYNC_INTERVAL", "PUBLISH_DIR",
           "HTTP_PORT", "BIND_IP", "SPA_MODE", "AUTO_UPDATE", "UPDATE_TIME", "TZ",
           "UPDATE_POLICY", "AUTO_ROLLBACK", "ENGINE"}

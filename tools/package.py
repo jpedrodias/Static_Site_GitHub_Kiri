@@ -15,8 +15,9 @@ config/git-sync/askpass.sh config/git-sync/known_hosts config/git-sync/observe.s
 config/manager/deployment.py config/manager/diagnostics.py config/manager/images.py
 config/manager/manage.py config/manager/project.py config/manager/publish.py
 config/manager/render.py config/manager/routes.py config/manager/schedule.py
+config/manager/releases.py config/manager/upgrade.py
 tests/test_deployment.py tests/test_diagnostics.py tests/test_engine.py
-tests/test_integration.py tests/test_routes.py tests/test_service.py tools/package.py
+tests/test_integration.py tests/test_routes.py tests/test_service.py tests/test_upgrade.py tools/package.py
 """.split()
 
 
