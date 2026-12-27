@@ -1,188 +1,461 @@
 # Sites estáticos a partir de um ou vários repositórios GitHub
 
-Guia para um **LXC Debian em Proxmox**, com Kiri ou Docker Compose. O utilizador que tem acesso ao motor gere o site com `./manage.sh`. O repositório principal é servido em `/`. Cada rota adicional pode ter o seu próprio repositório, branch, pasta, intervalo e modo SPA, no mesmo domínio e porta. O Cloudflare Tunnel continua na máquina onde já está instalado.
+Este projeto publica sites estáticos a partir do GitHub num **LXC Debian em Proxmox**, com Kiri ou Docker Compose. O site principal fica em `/`. Cada caminho adicional pode servir outro repositório no mesmo domínio e porta.
+
+**É a tua primeira instalação?** Segue os [sete passos para publicar o primeiro site](#primeira-instalacao). Só precisas de um repositório de conteúdos. Podes testar o resultado no LXC antes de configurar um domínio ou um túnel.
 
 **O site é público, mesmo quando o repositório é privado.** Escolhe uma pasta só para o site, por exemplo `./public_html`, e revê o conteúdo antes de encaminhar o domínio. Quem pode alterar a branch publicada pode alterar o site.
 
 | Quero… | Onde consultar |
 |---|---|
-| Adicionar repositórios e migrar | [Rotas, isolamento e migração](#rotas) |
-| Instalar ou usar a versão anterior | [Preparação](#preparacao) · [Instalação](#instalacao) |
+| Instalar pela primeira vez | [Preparar o LXC](#preparacao) · [Obter a aplicação](#instalacao) · [Configurar o .env](#primeiro-env) · [Confirmar a publicação](#primeira-publicacao) |
+| Testar em paralelo ou acrescentar um site | [Ensaio na porta 8090](#ensaio) · [Segundo repositório](#segundo) · [Desativar, reativar ou remover a rota](#gerir-segundo) |
+| Configurar rotas manualmente ou atualizar uma instalação | [Ficheiro routes.json](#rotas) · [Migração](#migracao) |
 | Autorizar o acesso ao GitHub | [Deploy Key só de leitura](#ssh) · [Corrigir uma chave pessoal](#chave-pessoal) |
 | Escolher o que publicar | [As 14 variáveis do .env](#configuracao) · [Pasta pública](#publicacao) |
 | Confirmar que está a funcionar | [Verificação](#verificacao) · [Cloudflare Tunnel](#tunnel) |
-| Gerir o site | [Comandos de gestão](#comandos) · [Arranque e atualizações](#atualizacoes) |
+| Gerir o site | [Comandos de gestão](#comandos) · [Arranque e atualizações](#atualizacoes) · [Parar ou desinstalar](#retirar) |
 | Mudar de servidor ou resolver um erro | [Chaves e recuperação](#recuperacao) · [Diagnóstico](#diagnostico) |
 
 > **Já tens o site a funcionar?** Para atualizar apenas este guia, substitui só `README.md`. Não extraias o ZIP sobre a instalação ativa. Isso pode substituir o teu `.env` e o `compose.yml` que o gestor gerou. Não é preciso reiniciar o serviço.
 
+<a id="primeira-instalacao"></a>
+
+## 1. Primeira instalação passo a passo
+
+No fim destes sete passos, o site estará disponível em `http://127.0.0.1:8080/` dentro do LXC. O Git-sync vai consultar o GitHub a cada 60 segundos. O exemplo usa Kiri e um repositório fictício chamado `utilizador/meu-site`.
+
+> **Já tens uma instalação neste LXC?** Para testar sem interferir com ela, segue o [ensaio em pasta e porta separadas](#ensaio). Para atualizar a instalação existente, consulta a [migração](#migracao).
+
 <a id="preparacao"></a>
 
-## 1. Preparar o LXC
+### Passo 1 — Preparar o LXC e verificar a porta
 
-O ponto de partida é um LXC Debian já criado, com um motor de contentores funcional e Compose v2. Salvo indicação em contrário, executa os comandos **dentro do LXC**. O projeto não instala o motor, não altera a configuração do Proxmox e não cria um túnel.
+Se ainda precisas de criar o LXC ou instalar o Kiri, começa pelo [guia de preparação do Debian em Proxmox](README_Proxmox_LXC_Debian_Kiri.md) e volta aqui quando `kiri ps` funcionar. Também podes usar Docker Engine com Compose v2.
 
-Usa a mesma conta para extrair, configurar e gerir o projeto, por exemplo `pedrodias`. Com Kiri, verifica primeiro o acesso dessa conta.
+Executa os comandos **dentro do LXC**, com a conta que vai gerir o site. Usa sempre essa conta para obter os ficheiros e executar `./manage.sh` **sem `sudo`**. Se algum comando falhar, corrige a causa antes de avançar.
 
 ```bash
+hostname
 whoami
-kiri ps
+kiri ps -a
 kiri compose version
 python3 --version
+ss -ltn 'sport = :8080'
 ```
 
-Em Docker Engine, usa `docker ps` e `docker compose version`. Se usas `alias docker=kiri`, confirma com `type docker` e escolhe `ENGINE=kiri`. O gestor invoca o executável diretamente e não lê os aliases da sessão.
+Confirma o nome do LXC, a conta, o acesso ao motor, o Compose v2 e Python 3.10 ou superior. Com Docker, substitui os dois comandos `kiri` por `docker ps -a` e `docker compose version`. Se `type docker` indicar um alias para o Kiri, usa `ENGINE=kiri` no passo 4. O gestor invoca o executável diretamente e ignora os aliases da sessão.
 
-### Se aparecer «permission denied» no socket do Kiri
+Verifica se já há contentores com o prefixo `static-web-static-site-`. Se esse projeto já existir, escolhe outro `PROJECT_NAME` no passo 4. Se `ss` mostrar apenas o cabeçalho, sem linhas `LISTEN`, podes usar a porta `8080`. Se estiver ocupada, escolhe uma porta livre e usa-a em `HTTP_PORT` e nos testes seguintes.
 
-Se a conta ainda não tem autorização, um administrador do LXC pode concedê-la uma vez com o comando seguinte. Substitui `pedrodias` se a conta for outra. Se o acesso já funcionar, salta este passo.
+Confirma que tens `tzdata` para os fusos horários, `nano` para editar ficheiros e `curl` para testar o site. Usa `git` para clonar a aplicação ou `wget` e `unzip` para obter o ZIP. Para aceder ao GitHub por SSH, precisas também de `ssh`, `ssh-keygen` e `sha256sum`.
+
+<details>
+<summary>Se faltarem ferramentas no Debian ou aparecer «permission denied» no Kiri</summary>
+
+Um administrador do LXC pode instalar os pacotes em falta. O exemplo inclui `iproute2` para o comando `ss`, `openssh-client` para os repositórios por SSH e `cron` para as atualizações de imagens.
+
+```bash
+sudo apt update
+sudo apt install python3 tzdata ca-certificates wget unzip curl nano openssh-client coreutils git iproute2 cron
+```
+
+Se a conta não tiver acesso ao socket do Kiri, o administrador pode autorizá-la uma vez. Substitui `pedrodias` pelo nome indicado por `whoami` na sessão da conta do site.
 
 ```bash
 sudo kiri host-access pedrodias
 ```
 
-Volta a testar `kiri ps` nessa conta. Se necessário, termina a sessão e volta a entrar. O acesso ao motor Kiri permite executar contentores com privilégios de administrador dentro do LXC. Concede-o apenas a contas de confiança. **Executa o `manage.sh` sem `sudo`.**
+O acesso ao motor permite executar contentores com privilégios de administrador dentro do LXC. Concede-o apenas a contas de confiança. Volta a entrar na conta do site e repete as verificações.
 
-### Dependências
+</details>
 
-- Python 3.10 ou superior, com os dados de fusos horários de `tzdata`.
-- `wget` para descarregar o ZIP, `unzip` para extrair, `curl` para os testes HTTP e um editor, por exemplo `nano`.
-- Para SSH, `ssh`, `ssh-keygen` e `sha256sum`. O Git local é recomendado. Se faltar, o teste de acesso usa o Git da imagem Git-sync.
-- Para atualizações automáticas das imagens, um serviço cron ativo com `crontab` disponível para a conta ou um gestor systemd de utilizador. A sincronização de conteúdos funciona sem estes agendadores.
-- Acesso de saída ao GitHub e aos registos das imagens por HTTPS. O endereço SSH requer também saída TCP para `github.com` na porta 22. Não precisas de abrir a porta 22 de entrada para o Git-sync.
+O LXC precisa de acesso de saída por HTTPS ao GitHub e aos registos das imagens. Se usares SSH, precisa também de saída TCP para `github.com` na porta 22. O Git-sync dispensa a abertura dessa porta de entrada.
 
-Se faltarem ferramentas num Debian recente, o administrador pode instalar as necessárias. O exemplo inclui cron para o agendamento.
+### Passo 2 — Localizar o site no GitHub
 
-```bash
-sudo apt update
-sudo apt install python3 tzdata ca-certificates wget unzip curl nano openssh-client coreutils git cron
-```
+Abre no GitHub o repositório que contém o teu site. Seleciona a branch que queres publicar e procura um `index.html` não vazio, em minúsculas. A aplicação publica ficheiros estáticos já gerados. Se o site precisar de compilação, disponibiliza o resultado nessa branch.
+
+| Onde está o ficheiro na branch escolhida? | Valor a usar no passo 4 |
+|---|---|
+| `public_html/index.html` | `PUBLISH_DIR=./public_html` |
+| `index.html` na raiz | `PUBLISH_DIR=./` |
+| `docs/site/index.html` | `PUBLISH_DIR=./docs/site` |
+
+Guarda o nome do proprietário, o do repositório, a branch e a pasta. A pasta é relativa à raiz do repositório no GitHub. Se escolheres `./`, confirma que [todos os ficheiros elegíveis podem ser publicados](#publicacao).
 
 <a id="instalacao"></a>
 
-## 2. Instalar
+### Passo 3 — Obter a aplicação
 
-### Nova instalação
+Escolhe **uma** das opções. Ambas criam `~/Static_Site_GitHub_Kiri`. Usa uma pasta nova, com um caminho que contenha apenas letras ASCII, algarismos, barras, pontos, hífenes e sublinhados.
 
-Escolhe uma das duas opções abaixo. Ambas criam a pasta `~/Static_Site_GitHub_Kiri`. Usa uma pasta de destino nova. O caminho da instalação deve usar apenas letras ASCII, algarismos, barras, pontos, hífen e sublinhado, sem espaços.
-
-**Opção A — ZIP**
-
-Descarrega o ficheiro [Static_Site_GitHub_Kiri.zip](Static_Site_GitHub_Kiri.zip) deste repositório para a pasta pessoal da conta. Este pacote contém a pasta `Static_Site_GitHub_Kiri/`. Usa este ficheiro; o ZIP automático do botão **Code → Download ZIP** do GitHub acrescenta o nome da branch à pasta.
-
-Para descarregar a versão da branch `main` com `wget` e extrair:
+**Com Git**, clona a branch `multi-repositorio` da aplicação. Os conteúdos do teu site serão obtidos pelo serviço no passo 6.
 
 ```bash
 cd ~
-wget -O Static_Site_GitHub_Kiri.zip https://raw.githubusercontent.com/jpedrodias/Static_Site_GitHub_Kiri/main/Static_Site_GitHub_Kiri.zip
-
-unzip Static_Site_GitHub_Kiri.zip
+git clone --branch multi-repositorio --single-branch https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git
 ```
 
-A opção `-O` guarda o ZIP com o nome do repositório, substituindo um ZIP anterior com esse nome. O `&&` executa a extração apenas se o download terminar com sucesso.
+<details>
+<summary>Em alternativa, descarregar e extrair o ZIP</summary>
 
-**Opção B — Git clone**
+Usa o [pacote de instalação](Static_Site_GitHub_Kiri.zip) da branch `multi-repositorio`. O ZIP automático de **Code → Download ZIP** cria uma pasta com outro nome. A opção `-O` substitui um ZIP anterior com o mesmo nome.
 
 ```bash
 cd ~
-git clone https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git
+wget -O Static_Site_GitHub_Kiri.zip https://raw.githubusercontent.com/jpedrodias/Static_Site_GitHub_Kiri/multi-repositorio/Static_Site_GitHub_Kiri.zip &&
+  unzip Static_Site_GitHub_Kiri.zip
 ```
 
-**Configuração comum às duas opções**
+</details>
+
+Quando a operação terminar com sucesso, entra na pasta e confirma que tens o modelo de configuração e o gestor.
 
 ```bash
 cd ~/Static_Site_GitHub_Kiri
+pwd
+ls -l .env_example manage.sh
+```
+
+<a id="primeiro-env"></a>
+
+### Passo 4 — Criar e editar o `.env`
+
+A partir daqui executa os comandos na pasta da aplicação. **Configura o `.env` antes de correr o gestor.** Para um único site deixa `routes.json` por criar. Se o `cp` perguntar se queres substituir um `.env` existente, recusa e confirma que estás na pasta nova.
+
+```bash
+chmod +x manage.sh config/git-sync/*.sh
+cp -i .env_example .env
+nano .env
+```
+
+Edita as linhas existentes, sem as duplicar. O exemplo usa um repositório público, com `public_html/index.html` na branch `main`. Substitui `utilizador/meu-site` pelos nomes reais e ajusta a branch e a pasta de acordo com o passo 2.
+
+```dotenv
+PROJECT_NAME=static-site
+GIT_REPO=https://github.com/utilizador/meu-site.git
+GIT_BRANCH=main
+SYNC_INTERVAL=60s
+PUBLISH_DIR=./public_html
+HTTP_PORT=8080
+BIND_IP=127.0.0.1
+SPA_MODE=false
+AUTO_UPDATE=true
+UPDATE_TIME=03:00
+TZ=Europe/Lisbon
+UPDATE_POLICY=patch
+AUTO_ROLLBACK=true
+ENGINE=kiri
+```
+
+- **Repositório privado** — Substitui apenas a linha do endereço por `GIT_REPO=git@github.com:utilizador/meu-site.git` com os teus dados. Vais autorizar uma chave no passo 6.
+- **Motor** — Se usas Docker, define `ENGINE=docker`. O valor `auto` do modelo dá preferência ao Kiri quando disponível.
+- **Acesso** — Para o primeiro teste, o exemplo usa `127.0.0.1`, que limita o acesso ao próprio LXC. O modelo traz `0.0.0.0`, que escuta em todas as interfaces IPv4. O passo 7 explica como testar a partir de outro computador.
+- **Tipo de site** — Mantém `SPA_MODE=false` para HTML estático. Usa `true` se a aplicação em JavaScript precisar de receber o `index.html` ao abrir diretamente caminhos como `/contactos`.
+
+Mantém apenas as [14 variáveis](#configuracao), uma por linha, sem aspas nem comentários no fim. No `nano`, prime **Ctrl+O**, **Enter** e **Ctrl+X** para guardar e sair.
+
+### Passo 5 — Validar a configuração e rever o plano
+
+```bash
+./manage.sh validate
+./manage.sh plan
+```
+
+Estes comandos verificam a configuração local e mostram o que será criado. Com os valores do exemplo, o resultado é o seguinte.
+
+```text
+Configuração válida. static-site | origens ativas 1
+Projeto static-web-static-site | kiri
+main / https://github.com/utilizador/meu-site.git main ./public_html 60s estático anteriores 1 ativa
+Criar publish, sync, web
+```
+
+Confirma **uma origem ativa** em `/`, o teu repositório, a branch, a pasta e os três serviços. Se algo estiver errado, corrige o `.env` e repete este passo. O acesso ao GitHub será testado no arranque.
+
+### Passo 6 — Iniciar o serviço e autorizar o acesso ao GitHub
+
+```bash
+./manage.sh setup
+```
+
+O `setup` testa o acesso à branch, obtém as imagens, gera o `compose.yml`, inicia os contentores e verifica a resposta HTTP. O `compose.yml` inicial contém apenas um aviso. O gestor preenche as referências das imagens e as pastas a partir de `config/compose.yml.in`.
+
+**Se usaste HTTPS público**, aguarda o fim do comando e segue para o [passo 7](#primeira-publicacao).
+
+<a id="ssh"></a>
+
+#### Se usaste SSH, autoriza a chave de leitura
+
+Mantém `git@` no início do endereço SSH, independentemente do nome da tua conta. A autenticação usa uma chave do serviço. Não coloques um utilizador pessoal, palavra-passe, token ou chave privada no `.env`.
+
+1. No LXC, quando `setup` ou `add` apresentar a chave, copia **apenas a linha pública que começa por `ssh-ed25519`**. Para um repositório de outra pessoa, envia-lhe só essa linha e pede-lhe os passos 2 a 4.
+2. No GitHub, abre a página **do repositório que contém o site**. No separador **Settings** desse repositório, escolhe **Deploy keys → Add deploy key**. O endereço segue o formato `https://github.com/PROPRIETARIO/REPOSITORIO/settings/keys`.
+3. Em **Title**, escreve um nome que permita reconhecer o servidor, por exemplo `LXC site do professor`. Em **Key**, cola a linha pública completa.
+4. **Deixa a caixa “Allow write access” vazia** e confirma com **Add key**. Vazia, permite apenas leitura. Marcada, permite também enviar alterações para o GitHub. Este serviço só precisa de leitura.
+5. Volta à consola do LXC e prime Enter. Se tiveres de esperar pelo administrador, interrompe com Ctrl+C no pedido de autorização. Quando a chave estiver registada, repete o comando que interrompeste, por exemplo `./manage.sh setup` ou `./manage.sh add segundo`. Usa o mesmo endereço SSH para reutilizar a chave.
+
+O administrador pode confirmar a permissão nas **Deploy keys** do repositório. Algumas organizações restringem a criação destas chaves. A autorização de leitura abrange o **repositório inteiro**, mesmo com `PUBLISH_DIR=./public_html`. Se o servidor só puder ler uma parte dos ficheiros, coloca os conteúdos autorizados num repositório separado.
+
+<a id="primeira-publicacao"></a>
+
+### Passo 7 — Confirmar que o primeiro site está publicado
+
+Depois de o `setup` terminar, executa estes comandos no LXC.
+
+```bash
+./manage.sh status
+curl -I http://127.0.0.1:8080/
+curl -fsS http://127.0.0.1:8080/
+```
+
+| O que verificar | Resultado esperado |
+|---|---|
+| Contentores em `status` | `sync` obtém os conteúdos, `publish` prepara a publicação e `web` serve o site. Os três estão em execução. |
+| Linha `main` | Rota `/` ativa, com HTTP 200. As revisões recebida e publicada coincidem e o publicador indica `OK`. |
+| Primeiro `curl` | A resposta começa por `HTTP/1.1 200 OK`. |
+| Segundo `curl` | O HTML contém o título ou outro texto que reconheces no teu `index.html`. |
+
+Se aparecer HTTP 503, pode faltar a primeira publicação. Verifica a pasta e a existência de `index.html`, executa `./manage.sh doctor main` e consulta `./manage.sh logs main`. Sai dos registos com **Ctrl+C**. Se corrigiste o `.env`, [aplica as alterações](#aplicar). Se corrigiste o conteúdo no GitHub, aguarda a sincronização ou pede `./manage.sh sync main` e volta a verificar.
+
+**Para abrir o site noutro computador da rede**, faz estas alterações opcionais.
+
+1. Identifica o IPv4 do LXC na rede local com `ip -br -4 address show scope global`. Restringe o acesso à porta na firewall à rede pretendida.
+2. Executa `nano .env`, altera `BIND_IP` para esse IPv4 e guarda o ficheiro.
+3. Executa `./manage.sh validate` e `./manage.sh plan`. Se o plano estiver correto, executa `./manage.sh apply`.
+4. No navegador, abre `http://192.0.2.10:8080/`, substituindo `192.0.2.10` pelo IP real do LXC. Usa esse IP também nos pedidos `curl` seguintes.
+
+**A primeira instalação está concluída.** Podes ficar com um único site. Para continuar, escolhe o que pretendes fazer.
+
+- [Confirmar a sincronização após um commit](#verificacao) e [verificar o agendamento das imagens](#atualizacoes).
+- [Adicionar o segundo repositório](#segundo) na mesma instalação. Mantém a tua porta e segue diretamente para `./manage.sh add segundo`.
+- [Configurar o Cloudflare Tunnel](#tunnel) se quiseres publicar o domínio através de outra máquina.
+- [Parar, voltar a iniciar ou desinstalar o serviço](#retirar).
+
+<a id="ensaio"></a>
+
+## 2. Tutorial — publicar dois sites na porta 8090
+
+Começa com um site em `/`. Depois, acrescenta `/outra/` e confirma que cada endereço apresenta o conteúdo certo. Se o site principal já funciona nesta versão, podes ir diretamente ao [passo 4](#segundo) e adaptar a porta e a pasta à tua instalação.
+
+Prepara dois repositórios de teste com páginas fáceis de distinguir. Os nomes, endereços e identificadores de commits abaixo são fictícios. Substitui os endereços GitHub pelos teus.
+
+| ID usado pelo gestor | Endereço no LXC | Repositório de conteúdos | Ficheiro a publicar |
+|---|---|---|---|
+| `main` | `http://127.0.0.1:8090/` | `utilizador/site-principal` | `public_html/index.html` |
+| `segundo` | `http://127.0.0.1:8090/outra/` | `utilizador/site-secundario` | `index.html` na raiz |
+
+### Passo 1 — Preparar uma instalação de teste separada
+
+Depois de [preparar o LXC](#preparacao), entra com a conta que tem acesso ao motor. Se já existir um serviço em produção, mantém a pasta, os ficheiros de configuração, as chaves e o túnel desse serviço intactos. Usa apenas a nova pasta para o ensaio.
+
+```bash
+kiri ps -a
+ss -ltn 'sport = :8090'
+```
+
+Confirma que o projeto `static-web-static-site-teste` e a porta `8090` estão livres. Se necessário, escolhe outro `PROJECT_NAME` e outra porta e ajusta os comandos seguintes. Com Docker, usa `docker ps -a` e define `ENGINE=docker` no passo 2.
+
+Se já clonaste a branch de teste, entra na pasta dessa cópia e confirma o caminho e a branch com os dois últimos comandos. Caso contrário, clona a aplicação numa pasta nova.
+
+```bash
+cd ~
+git clone --branch multi-repositorio --single-branch \
+  https://github.com/jpedrodias/Static_Site_GitHub_Kiri.git Static_Site_GitHub_Kiri_TESTE
+cd ~/Static_Site_GitHub_Kiri_TESTE
+pwd
+git status --short --branch
+```
+
+Antes de continuar, confirma que o caminho termina em `/Static_Site_GitHub_Kiri_TESTE` e que a branch da **aplicação** é `multi-repositorio`. A variável `GIT_BRANCH` do passo seguinte escolhe a branch do **site**.
+
+### Passo 2 — Configurar o site principal e escolher o modo SPA
+
+```bash
 cp -i .env_example .env
 chmod +x manage.sh config/git-sync/*.sh
 nano .env
 ```
 
-Edita as linhas existentes. O repositório de exemplo incluído de origem é recusado de propósito. Substitui o proprietário, o nome do repositório e, se necessário, a branch e a pasta. Mantém as outras linhas.
-
-**Exemplo A. Repositório privado por SSH com `public_html/index.html`**
+Edita as 14 variáveis existentes. Neste primeiro arranque deixa `routes.json` por criar.
 
 ```dotenv
-GIT_REPO=git@github.com:professor/website.git
+PROJECT_NAME=static-site-teste
+GIT_REPO=git@github.com:utilizador/site-principal.git
 GIT_BRANCH=main
+SYNC_INTERVAL=60s
 PUBLISH_DIR=./public_html
+HTTP_PORT=8090
+BIND_IP=127.0.0.1
+SPA_MODE=false
+AUTO_UPDATE=false
+UPDATE_TIME=03:00
+TZ=Europe/Lisbon
+UPDATE_POLICY=patch
+AUTO_ROLLBACK=true
+ENGINE=kiri
 ```
 
-**Exemplo B. Repositório público por HTTPS com `index.html` na raiz**
+- Se o `index.html` estiver na raiz, usa `PUBLISH_DIR=./` e confirma que todos os ficheiros elegíveis se destinam ao público. Para um repositório público podes usar `GIT_REPO=https://github.com/utilizador/site-principal.git`.
+- `BIND_IP=127.0.0.1` limita o acesso ao próprio LXC. Para testar no navegador de outro computador, podes definir `BIND_IP` com o IPv4 do LXC na rede local antes do `setup`. Nesse caso, substitui `127.0.0.1` por esse IP em todos os pedidos, por exemplo `http://192.0.2.10:8090/`. Limita o acesso à rede de teste na firewall. `0.0.0.0` escuta em todas as interfaces IPv4.
+- `AUTO_UPDATE=false` deixa o agendamento das imagens desativado durante o ensaio. A sincronização de conteúdos continua a cada 60 segundos.
 
-```dotenv
-GIT_REPO=https://github.com/professor/website.git
-GIT_BRANCH=main
-PUBLISH_DIR=./
-```
+**Como escolher `SPA_MODE`?** Imagina que alguém abre diretamente `/contactos` e não existe um ficheiro ou diretório com esse nome.
 
-Guarda o ficheiro e executa os comandos pela ordem indicada. Se um falhar, corrige a causa antes de avançar.
+| Tipo de site | Valor | Resultado |
+|---|---|---|
+| HTML estático com páginas como `/contactos.html` ou âncoras como `/#contactos` | `false` | `/contactos` devolve HTTP 404. Os ficheiros existentes continuam acessíveis. |
+| Aplicação de página única (SPA) que interpreta `/contactos` em JavaScript | `true` | O Nginx entrega o `index.html` da origem e a aplicação escolhe a vista. |
+
+Usa `true` apenas quando a aplicação tratar esses caminhos no navegador. Numa SPA em `/outra/`, o pedido `/outra/contactos` recorre ao índice do segundo site. Confirma também o [caminho base dos recursos](#encaminhamento).
+
+### Passo 3 — Validar, autorizar e testar a raiz
 
 ```bash
 ./manage.sh validate
-./manage.sh setup
+./manage.sh plan
 ```
 
-O `validate` confirma a sintaxe local do `.env` e do `routes.json` opcional. O `setup` verifica o motor, testa a leitura da branch, prepara os diretórios, obtém as imagens iniciais, gera o Compose, inicia os contentores e verifica o HTTP. Se usares SSH, segue a [autorização no GitHub](#ssh) quando aparecer a chave. Com HTTPS público, passa à [verificação](#verificacao).
+Numa instalação nova, com os valores do exemplo, deves obter um resultado semelhante a este.
 
-**O primeiro arranque faz-se com `./manage.sh setup`.** O `compose.yml` inicial contém um aviso. O modelo dos serviços está em `config/compose.yml.in`. O gestor preenche as referências das imagens e as pastas. Não acrescentes `SITE_ID`, `SSH_DIR`, `SYNC_IMAGE`, `PUBLISH_IMAGE` ou `WEB_IMAGE` ao `.env`.
+```text
+Configuração válida. static-site-teste | origens ativas 1
+Projeto static-web-static-site-teste | kiri
+main / git@github.com:utilizador/site-principal.git main ./public_html 60s estático anteriores 1 ativa
+Criar publish, sync, web
+```
 
-### Se tentaste instalar a antiga versão de sistema
-
-Se a versão da pasta `~/static-site` parou antes de arrancar e já configuraste o respetivo `.env`, extrai a versão de utilizador numa **pasta nova** como indicado acima. Em vez de começar a editar de raiz, podes copiar apenas essa configuração para a nova instalação antes do primeiro `setup`.
+Confirma o nome do projeto antes de iniciar os três serviços.
 
 ```bash
-cd ~/Static_Site_GitHub_Kiri
-cp -i ~/static-site/.env .env
-nano .env
-./manage.sh validate
 ./manage.sh setup
 ```
 
-Confirma que existem as 14 variáveis documentadas abaixo. A versão de utilizador gera a sua própria chave. Não copies chaves cifradas pela versão de sistema com `systemd-creds`. Se o serviço antigo já estiver ativo, desativa-o antes de reutilizar o nome e a porta ou escolhe um nome e uma porta livres. Se só queres substituir a documentação de um site já ativo, ignora esta migração.
+Se usares SSH, regista a [Deploy Key de leitura](#ssh) em **site-principal** e prime Enter no LXC. Para HTTPS público, o gestor testa diretamente a leitura da branch. Depois do arranque executa os comandos seguintes.
 
-<a id="ssh"></a>
+```bash
+./manage.sh status main
+curl -I http://127.0.0.1:8090/
+```
 
-## 3. Autorizar um repositório privado no GitHub
+Confirma HTTP 200. Para veres o HTML no LXC, repete o `curl` sem `-I`. No `status main`, os identificadores da revisão recebida e da publicada devem coincidir. Este excerto mostra uma publicação concluída.
 
-Mantém `git@` no início do endereço SSH, independentemente do nome da tua conta. A autenticação usa uma chave do serviço. Não coloques um utilizador pessoal, palavra-passe, token ou chave privada no `.env`.
+```text
+  Recebida 1111111111111111111111111111111111111111 | publicada 1111111111111111111111111111111111111111
+  Publicador OK 1111111111111111111111111111111111111111
+```
 
-1. No LXC, quando o `setup` apresentar a chave, copia **apenas a linha pública que começa por `ssh-ed25519`**. Para um repositório de outra pessoa, envia-lhe só essa linha e pede-lhe os passos 2 a 4.
-2. No GitHub, abre a página **do repositório que contém o site**. No separador **Settings** desse repositório, escolhe **Deploy keys → Add deploy key**. O endereço segue o formato `https://github.com/PROPRIETARIO/REPOSITORIO/settings/keys`.
-3. Em **Title**, escreve um nome que permita reconhecer o servidor, por exemplo `LXC site do professor`. Em **Key**, cola a linha pública completa.
-4. **Deixa a caixa “Allow write access” vazia** e confirma com **Add key**. Vazia, permite apenas leitura. Marcada, permite também enviar alterações para o GitHub. Este serviço só precisa de leitura.
-5. Volta à consola do LXC e prime Enter. Se tiveres de esperar pelo administrador, interrompe com Ctrl+C e volta a executar `./manage.sh setup` após a autorização. O gestor reutiliza a chave existente.
+<a id="segundo"></a>
 
-O administrador pode confirmar a permissão nas **Deploy keys** do repositório. Algumas organizações restringem a criação destas chaves. A autorização de leitura abrange o **repositório inteiro**, mesmo com `PUBLISH_DIR=./public_html`. Se o servidor só puder ler uma parte dos ficheiros, coloca os conteúdos autorizados num repositório separado.
+### Passo 4 — Adicionar o segundo repositório pelo assistente
 
-<a id="chave-pessoal"></a>
+O comando exige um **ID**. Neste exemplo, `segundo` é o nome usado nos comandos e `/outra/` é o caminho usado no navegador. Se executares apenas `./manage.sh add`, aparece `the following arguments are required: id`. Basta repetir o comando com o ID.
 
-### Se adicionaste a chave em «SSH and GPG keys» ou aparece «Key already in use»
+> **Antes de adicionar a rota**, verifica com `./manage.sh plan` se há alterações pendentes. Os comandos `add`, `disable`, `enable` e `remove` mostram o plano e aplicam também as edições pendentes do `.env` e de `routes.json`. Para rever a nova rota antes de a ativar, segue a [configuração manual](#rotas).
 
-A área **Fotografia de perfil → Settings → SSH and GPG keys** associa uma chave de autenticação à tua conta pessoal. Uma chave de acesso ao serviço deve ficar nas **Deploy keys do repositório**.
+Na pasta da instalação, executa o comando seguinte num terminal interativo.
 
-1. Confirma que o `.env` aponta para o repositório correto. Mostra a chave pública do serviço e calcula a sua impressão digital para a comparares com a entrada no GitHub.
+```bash
+./manage.sh add segundo
+```
 
-   ```bash
-   ./manage.sh public-key
-   ./manage.sh public-key | ssh-keygen -lf -
-   ```
+Escreve apenas a resposta à direita de cada `>` e prime Enter.
 
-2. Se a chave coincidir e for exclusiva do serviço, remove **apenas essa entrada** da conta pessoal. Durante a transferência da chave o Git-sync pode falhar temporariamente. A última publicação válida continua disponível. Se não conseguires identificar a entrada ou se a chave estiver em uso noutro local, recorre à [rotação de chave](#recuperacao).
-3. Adiciona a mesma chave pública às **Deploy keys** do repositório, sem marcar **Allow write access**. Volta a verificar a leitura.
+```text
+Rota HTTP > /outra/
+Endereço GitHub > git@github.com:utilizador/site-secundario.git
+Branch > main
+Pasta pública > ./
+```
 
-   ```bash
-   ./manage.sh test-auth
-   ```
+Se o índice estiver em `public_html/index.html`, responde `./public_html` à última pergunta. Para uma origem pública, podes indicar `https://github.com/utilizador/site-secundario.git`.
 
-4. Se a instalação já estiver ativa, pede `./manage.sh sync` e consulta `./manage.sh status`. Se interrompeste a primeira instalação, termina com `./manage.sh setup`.
+**Se o segundo repositório for privado**, o gestor apresenta a respetiva chave pública. Abre **site-secundario → Settings → Deploy keys → Add deploy key**. Cola a linha `ssh-ed25519`, deixa **Allow write access** desmarcado, guarda e prime Enter no LXC. Mantém a chave do primeiro repositório. Se interromperes a autorização, regista a chave e repete `./manage.sh add segundo` com as mesmas respostas.
 
-**Não apagues `secrets/` para revogar uma autorização.** Apagar a chave local pode impedir futuras sincronizações e mantém o registo no GitHub. O comando `test-auth` usa `git ls-remote` para consultar a branch. Um teste bem-sucedido confirma a leitura, mas não permite concluir se a escrita está desativada. Confirma essa permissão na página do repositório.
+Quando a operação termina com sucesso, o gestor cria ou atualiza `routes.json`, acrescenta `sync-segundo` e `publish-segundo` e recarrega o Nginx. **Não precisas de repetir `setup` ou `apply`.** O site principal continua definido no `.env`. Neste exemplo o segundo site herda `60s` e `SPA_MODE=false`.
+
+<details>
+<summary>Ver a entrada que o assistente guarda em routes.json</summary>
+
+```json
+{
+  "routes": [
+    {
+      "path": "/outra/",
+      "git_repo": "git@github.com:utilizador/site-secundario.git",
+      "git_branch": "main",
+      "publish_dir": "./",
+      "id": "segundo"
+    }
+  ]
+}
+```
+
+</details>
+
+### Passo 5 — Confirmar as duas páginas e os cinco contentores
+
+```bash
+./manage.sh routes
+./manage.sh status
+curl -I http://127.0.0.1:8090/
+curl -I http://127.0.0.1:8090/outra/
+```
+
+Depois da primeira publicação, `routes` deverá mostrar duas linhas ativas. Exemplo com algumas colunas omitidas para facilitar a leitura.
+
+```text
+ID       Rota     Branch  Estado  Intervalo  Publicado     HTTP
+main     /        main    ativa   60s        111111111111  200
+segundo  /outra/  main    ativa   60s        222222222222  200
+```
+
+Em `status` confirma os cinco serviços do projeto — `web`, `sync`, `publish`, `sync-segundo` e `publish-segundo`. Um HTTP 200, por si só, não identifica a página apresentada. Repete os pedidos sem `-I` para comparar os títulos no HTML. Se permitiste o acesso pela rede local, abre os dois endereços no navegador com o IP do LXC e verifica também as imagens e o CSS.
+
+Se `/outra/` responder com HTTP 503, pode ainda estar à espera do primeiro índice válido. Consulta apenas essa origem.
+
+```bash
+./manage.sh status segundo
+./manage.sh doctor segundo
+```
+
+O `doctor` verifica também o acesso ao GitHub. Numa rota funcional, as últimas verificações apresentam este resultado.
+
+```text
+OK segundo contentores
+OK segundo acesso Git
+OK segundo escrita nos dados
+OK segundo sincronização
+OK segundo publicação
+OK segundo HTTP
+```
+
+Se houver erros, confirma a branch, a pasta pública e a existência de um `index.html` não vazio. Usa `./manage.sh logs segundo` para acompanhar os registos e Ctrl+C para sair. Depois de corrigires a origem, pede uma nova consulta com `./manage.sh sync segundo` e confirma a revisão com `./manage.sh status segundo`. O pedido de sincronização termina antes da publicação.
+
+<a id="gerir-segundo"></a>
+
+### Passo 6 — Desativar, reativar ou remover a segunda rota
+
+Escolhe a operação pelo efeito pretendido. Para manter os dois sites ativos, termina o ensaio no passo 5.
+
+| Objetivo | Comando | O que acontece a `/outra/` |
+|---|---|---|
+| Suspender a segunda página | `./manage.sh disable segundo` | Retira os dois contentores e conserva a entrada desativada. O caminho fica reservado e devolve HTTP 404. |
+| Voltar a publicar | `./manage.sh enable segundo` | Volta a iniciar os dois serviços com a configuração guardada. Confirma HTTP 200 após a publicação. |
+| Remover a rota | `./manage.sh remove segundo` | Elimina a entrada de `routes.json` e liberta o caminho. A raiz volta a tratar o pedido e pode devolver 404, um ficheiro existente ou o índice da sua SPA. |
+
+Depois de cada operação, confirma o resultado com `./manage.sh routes` e repete os dois pedidos HTTP do passo 5. A raiz deve continuar disponível. Se `segundo` aparecer como desativada, usa `enable` para a reativar. Se a removeste, a entrada desaparece da tabela. Para a repor, repete [`./manage.sh add segundo` com as respostas do passo 4](#segundo).
+
+`remove` conserva as cópias locais, as publicações e as chaves. O repositório no GitHub também se mantém. Se o acesso deixar de ser necessário, confirma que nenhuma outra rota usa a mesma chave e revoga a Deploy Key no GitHub. Reserva `uninstall` para retirar a instalação inteira.
 
 <a id="configuracao"></a>
 
-## 4. Referência completa do .env
+## 3. Referência completa do .env
 
 As 14 linhas são obrigatórias. Usa uma ocorrência de cada nome no formato `NOME=valor`, sem espaços à volta de `=`, aspas ou comentários no fim da linha. As linhas vazias e os comentários em linhas próprias começadas por `#` são permitidos.
+
+O gestor prepara os caminhos e as referências das imagens. Não acrescentes `SITE_ID`, `SSH_DIR`, `SYNC_IMAGE`, `PUBLISH_IMAGE` ou `WEB_IMAGE` ao `.env`.
 
 | Variável | Valor de origem | Como escolher |
 |---|---|---|
@@ -201,28 +474,38 @@ As 14 linhas são obrigatórias. Usa uma ocorrência de cada nome no formato `NO
 | `AUTO_ROLLBACK` | `true` | Com `true`, o gestor tenta recuperar as imagens anteriores quando a aplicação de uma atualização falha. Com `false`, pode ser necessária intervenção manual. |
 | `ENGINE` | `auto` | `auto` escolhe `kiri` se encontrar o executável e, caso contrário, `docker`. Podes indicar diretamente `kiri` ou `docker`. |
 
+<a id="aplicar"></a>
+
 ### Aplicar alterações
 
-Para alterar a branch, a pasta, a porta, a frequência ou outra opção normal, edita o `.env`, corre `./manage.sh validate` e depois `./manage.sh setup`. O `restart` reutiliza os parâmetros instalados. Os comandos de chaves e `test-auth` leem o `.env` atual. Até ao novo `setup`, o serviço pode continuar a usar o repositório anterior.
+Depois da instalação, edita o `.env` para alterar o site principal ou as opções comuns e `routes.json` para alterar os sites adicionais. Executa `./manage.sh validate` e `./manage.sh plan`. Se o plano corresponder ao que pretendes, executa `./manage.sh apply` e confirma o resultado com `./manage.sh routes`.
+
+O `restart` reutiliza a configuração instalada. Os comandos de gestão de chaves e `test-auth` leem os ficheiros editados, mesmo antes de aplicares as alterações.
 
 Para mudar **o nome do projeto ou o motor efetivo**, usa primeiro `./manage.sh uninstall` com a instalação antiga acessível. Depois altera o `.env`, valida e executa o `setup`. Haverá uma interrupção. Mudar o endereço Git, a branch ou a pasta cria uma área de publicação independente. Nessa área, o site precisa de uma primeira publicação válida.
 
 <a id="rotas"></a>
 
-## Vários repositórios na mesma porta
+## 4. Configurar rotas manualmente ou pela linha de comandos
 
-A raiz `/` pertence sempre a `main`, o identificador interno da origem no `.env`. A branch Git dessa origem pode ter qualquer nome válido. O ficheiro [routes.example.json](routes.example.json) contém quatro rotas fictícias. Copia-o apenas se precisares de origens adicionais e edita os endereços antes de aplicar.
+A raiz `/` pertence sempre a `main`, o identificador interno da origem no `.env`. A branch Git dessa origem pode ter qualquer nome válido. Para adicionar uma rota com perguntas no terminal, usa o [assistente do passo 4](#segundo).
+
+**Edição manual de `routes.json`** — Se já usaste o assistente, edita o ficheiro existente. Se ainda não tens `routes.json`, podes criá-lo com `cp -i routes.example.json routes.json`. O [modelo](routes.example.json) contém quatro rotas fictícias. Retira as que não vais usar e substitui os valores das restantes.
 
 ```bash
-cp -i routes.example.json routes.json
 nano routes.json
 ./manage.sh validate
 ./manage.sh plan
+```
+
+Confirma as rotas e os serviços previstos antes de aplicar.
+
+```bash
 ./manage.sh apply
 ./manage.sh routes
 ```
 
-Também podes começar sem ficheiro e usar o assistente `./manage.sh add docs`. Para automatizar a mesma operação, indica todos os campos obrigatórios.
+**Adição com opções** — Se ainda não criaste a rota `docs`, podes adicioná-la com um único comando.
 
 ```bash
 ./manage.sh add docs --path /docs/ \
@@ -231,7 +514,9 @@ Também podes começar sem ficheiro e usar o assistente `./manage.sh add docs`. 
   --sync-interval 300s --spa-mode true --keep-previous 3
 ```
 
-Escolhe uma das duas formas para cada rota. `add`, `enable`, `disable` e `remove` mostram o plano e aplicam imediatamente o conjunto de alterações, incluindo eventuais edições pendentes no `.env` e em `routes.json`. Usa a edição manual seguida de `plan` se quiseres rever o resultado antes de o aplicar. `add --disabled` guarda uma rota inativa. Uma rota privada nova pode pedir autorização SSH durante a operação.
+Para guardar a rota inativa, acrescenta `--disabled` ao comando anterior. Uma nova origem SSH pode pedir autorização durante a operação. Os comandos `add`, `enable`, `disable` e `remove` mostram o plano e aplicam imediatamente todas as alterações pendentes.
+
+### Campos de `routes.json`
 
 | Campo | Regra |
 |---|---|
@@ -247,6 +532,8 @@ Escolhe uma das duas formas para cada rota. `add`, `enable`, `disable` e `remove
 O objeto exterior exige a lista `routes`. Aceita ainda `defaults` com a opção de retenção. Todas as entradas são validadas, incluindo as desativadas. Chaves JSON repetidas, campos desconhecidos, caminhos ambíguos e tipos incorretos impedem a aplicação. O ficheiro deve pertencer à conta da instalação, ser regular, ter até 1 MiB e impedir a escrita pelo grupo e pelos restantes utilizadores. Para limitar também a leitura, usa `chmod 600 routes.json`.
 
 Sem `routes.json`, a instalação de origem única mantém os três serviços. Se já existirem rotas adicionais instaladas, a ausência do ficheiro bloqueia a alteração. Restaura-o ou grava explicitamente `{"routes": []}` para remover todas. Os comandos operacionais continuam a usar o estado instalado.
+
+<a id="encaminhamento"></a>
 
 ### Encaminhamento e aplicações SPA
 
@@ -272,6 +559,8 @@ Cada origem ativa acrescenta `sync-<id>` e `publish-<id>`. O Nginx lê as áreas
 O gestor compara o estado desejado com `.state/settings.json`. Antes da ativação, valida o Compose e executa `nginx -t` num contentor temporário sem rede. Para trocar a origem de uma rota funcional, espera até 60 segundos por uma publicação válida. Se falhar, tenta repor a configuração anterior. Uma nova rota com autenticação aceite pode ficar pendente enquanto recebe o primeiro conteúdo. A perda posterior de autorização conserva o último site válido.
 
 `status` distingue uma rota ativa, degradada, pendente, parada, indisponível ou desativada. Uma rota degradada pode responder HTTP 200 enquanto serve o último commit válido. A última consulta bem-sucedida inclui consultas sem alterações. O último erro fica disponível após a recuperação. `status --json` escreve um documento JSON com serviços, imagens, agendamento e rotas. Protege a exportação, pois contém os nomes dos repositórios e das branches.
+
+<a id="migracao"></a>
 
 ### Migrar uma instalação desta aplicação
 
@@ -348,7 +637,7 @@ Os identificadores entre `< >` são gerados automaticamente. O do site depende d
 
 ## 6. Confirmar o funcionamento
 
-Com os valores iniciais de rede, executa no LXC os dois comandos seguintes. Se alteraste `BIND_IP` ou `HTTP_PORT`, ajusta o endereço.
+Com os valores do primeiro teste, executa no LXC os dois comandos seguintes. Se passaste a usar o IP da rede local ou alteraste `HTTP_PORT`, ajusta o endereço.
 
 ```bash
 ./manage.sh status
@@ -361,10 +650,9 @@ Para testar uma alteração, faz um commit com uma pequena mudança visível no 
 
 ### Verificação adicional de segurança: versão do Nginx
 
-Confirma a versão do Nginx que está efetivamente a correr no contentor, incluindo após uma atualização das imagens. Na pasta da instalação, usa o gestor:
+Para confirmar a versão do Nginx em execução, usa o gestor na pasta da instalação que queres verificar.
 
 ```bash
-cd ~/Static_Site_GitHub_Kiri
 ./manage.sh check-nginx
 ```
 
@@ -399,9 +687,9 @@ Executa estes comandos na pasta da instalação, com a mesma conta. Em operaçõ
 | `setup` | Instalar ou reaplicar a configuração e verificar o arranque. |
 | `apply` | Aplicar as alterações necessárias, com validação e recuperação. |
 | `routes` | Listar os caminhos, repositórios, branches, intervalos, estados, datas e revisões. |
-| `add ID` | Adicionar e aplicar. Consulta `add --help` para uso sem interação. |
+| `add ID` | Adicionar e aplicar uma rota. O ID é obrigatório. [`./manage.sh add segundo`](#segundo) abre o assistente. Consulta `add --help` para ver as opções. |
 | `enable ID`, `disable ID` | Ativar ou desativar uma rota adicional sem perder a entrada. |
-| `remove ID` | Retirar a entrada e libertar o caminho, preservando dados e credenciais. |
+| `remove ID` | Retirar a entrada e libertar o caminho, preservando dados e credenciais. [Comparar com `disable`](#gerir-segundo). |
 | `generate-key [ID]` | Criar ou reutilizar a chave cifrada e mostrar a parte pública. |
 | `public-key [ID]` | Mostrar a chave pública existente. |
 | `test-auth [ID]` | Confirmar acesso de leitura à branch. |
@@ -492,9 +780,19 @@ A chave privada e a frase de desbloqueio não são escritas em claro no `.env` o
 - Num LXC novo ou com outro caminho, a opção mais simples é extrair o ZIP para uma pasta nova, restaurar o `.env` e o `routes.json` se existir, correr `validate` e `setup` e autorizar uma nova Deploy Key. O Git-sync volta a obter o conteúdo. Evita reutilizar `.state/images.json` noutro motor, pois as referências podem não existir aí. Depois de testar, atualiza o destino do túnel, se for necessário, e revoga a chave antiga.
 - Se perderes o ficheiro `unlock.bin`, restaura a cópia correspondente ou usa `./manage.sh rotate-key` e autoriza a nova chave. O desbloqueio depende do caminho da instalação. Mover apenas a pasta do projeto não transfere o segredo.
 
-### Retirar o site
+<a id="retirar"></a>
 
-Para uma pausa, usa `./manage.sh stop`. Para desativar definitivamente, retira a rota pública no túnel, corre `./manage.sh uninstall` e revoga a Deploy Key no GitHub. Confirma o resultado no endereço público e verifica qualquer cache que tenhas configurado. O gestor conserva os dados locais e as credenciais. Decide o que deves arquivar antes de remover ficheiros.
+### Parar, voltar a iniciar ou desinstalar o serviço
+
+Antes de prosseguir, confirma a pasta com `pwd` e o nome do projeto e a porta com `./manage.sh status`. As operações seguintes afetam **todos os sites dessa instalação**. A raiz `main` é obrigatória. Para retirar só um site adicional, segue as [instruções de gestão da segunda rota](#gerir-segundo).
+
+| Objetivo | Comando | Resultado |
+|---|---|---|
+| Parar temporariamente | `./manage.sh stop` | Para os contentores e conserva a instalação. |
+| Voltar a iniciar | `./manage.sh start` | Inicia os serviços com a configuração instalada. Verifica o resultado com `./manage.sh status`. |
+| Desinstalar | `./manage.sh uninstall` | Retira os contentores, o agendamento e os registos de instalação e imagens. Conserva a configuração local, os dados, as credenciais e as imagens. |
+
+Antes de desinstalar, guarda uma cópia do que precisas e retira a rota pública do túnel, se existir. Depois, revoga no GitHub as Deploy Keys que deixaram de ser necessárias. Confirma o resultado no endereço público e verifica qualquer cache que tenhas configurado.
 
 Revogar a chave no GitHub impede futuras leituras com essa chave. **O Nginx pode continuar a servir a última publicação sem acesso ao GitHub.**
 
@@ -508,8 +806,10 @@ Revogar a chave no GitHub impede futuras leituras com essa chave. **O Nginx pode
 | O Kiri recusa acesso a `/run/kiri/docker.sock` | Testa `kiri ps` com a conta do site. Consulta a secção 1 se faltar a autorização do motor. |
 | Há erros de interpolação do Compose ou falta uma variável de imagem | Executa `./manage.sh setup` na pasta correta antes de usar Compose diretamente. |
 | O `validate` rejeita o `.env` | Verifica as 14 variáveis, o endereço terminado em `.git`, as linhas duplicadas e os comentários. Remove o endereço de exemplo. |
-| Não aparece `Deploy keys` ou a chave já está registada | Confirma que abriste as definições do repositório, verifica a autorização com o administrador e consulta a secção 3. |
-| `Permission denied (publickey)` ou `Repository not found` | Confirma proprietário, repositório, chave pública autorizada e acesso SSH de saída. Executa `./manage.sh test-auth`. |
+| `the following arguments are required: id` | Inicia o [assistente](#segundo) com `./manage.sh add segundo`. Indica o caminho `/outra/` quando aparecer `Rota HTTP`. |
+| `/outra/` devolve HTTP 404 | Confirma o caminho e o estado com `./manage.sh routes`. Uma rota desativada devolve 404. Se a removeste, a raiz volta a tratar o pedido. [Vê como reativar ou voltar a adicionar a rota](#gerir-segundo). |
+| Não aparece `Deploy keys` ou a chave já está registada | Confirma que abriste as definições do repositório, verifica a autorização com o administrador e consulta a [autorização SSH](#ssh). |
+| `Permission denied (publickey)` ou `Repository not found` | Confirma proprietário, repositório, chave pública autorizada e acesso SSH de saída. Usa `./manage.sh test-auth` para a raiz ou `./manage.sh test-auth segundo` para a segunda origem já configurada. |
 | O GitHub apresenta uma chave de servidor diferente | Compara a chave Ed25519 com as [impressões digitais oficiais](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints) antes de atualizar `config/git-sync/known_hosts`. Mantém ativa a verificação do servidor. |
 | O repositório é acessível, mas a branch não existe | Confirma o nome e as maiúsculas de `GIT_BRANCH`. Um repositório vazio precisa de um primeiro commit. |
 | O `setup` terminou sem HTTP válido ou aparece 503 | O teste inicial espera cerca de 60 segundos. Os serviços instalados podem continuar a tentar. Verifica a pasta, `index.html` em minúsculas e com conteúdo, `status` e `logs`. |
@@ -517,6 +817,45 @@ Revogar a chave no GitHub impede futuras leituras com essa chave. **O Nginx pode
 | O site abre no LXC, mas o túnel falha | Testa o IP do LXC e a porta a partir da máquina do túnel. Verifica `BIND_IP`, a firewall, o protocolo HTTP e o destino da rota. |
 | Erro de escrita nos volumes | Confirma o proprietário da instalação e o UID/GID indicado no `setup`. Com Docker rootless, o UID 0 do contentor corresponde ao utilizador local. O gestor não suporta Docker com `userns-remap`. |
 | As imagens não são atualizadas | Confirma o agendador, o acesso da conta ao motor, os registos e o resultado de `./manage.sh check-updates`. O serviço deve estar ativo para aplicar uma atualização. |
+
+### Se tentaste instalar a antiga versão de sistema
+
+Se a versão da pasta `~/static-site` parou antes de arrancar e já configuraste o respetivo `.env`, extrai a versão de utilizador numa **pasta nova** como indicado no [passo 3 da primeira instalação](#instalacao). Em vez de começar a editar de raiz, podes copiar apenas essa configuração para a nova instalação antes do primeiro `setup`.
+
+```bash
+cd ~/Static_Site_GitHub_Kiri
+cp -i ~/static-site/.env .env
+nano .env
+./manage.sh validate
+./manage.sh plan
+./manage.sh setup
+```
+
+Confirma que existem as [14 variáveis](#configuracao). A versão de utilizador gera a sua própria chave. Não copies chaves cifradas pela versão de sistema com `systemd-creds`. Se o serviço antigo já estiver ativo, desativa-o antes de reutilizar o nome e a porta ou escolhe um nome e uma porta livres. Se só queres substituir a documentação de um site já ativo, ignora esta migração.
+
+<a id="chave-pessoal"></a>
+
+### Se adicionaste a chave em «SSH and GPG keys» ou aparece «Key already in use»
+
+A área **Fotografia de perfil → Settings → SSH and GPG keys** associa uma chave de autenticação à tua conta pessoal. Uma chave de acesso ao serviço deve ficar nas **Deploy keys do repositório**.
+
+1. Confirma que o `.env` aponta para o repositório correto. Mostra a chave pública do serviço e calcula a sua impressão digital para a comparares com a entrada no GitHub.
+
+   ```bash
+   ./manage.sh public-key
+   ./manage.sh public-key | ssh-keygen -lf -
+   ```
+
+2. Se a chave coincidir e for exclusiva do serviço, remove **apenas essa entrada** da conta pessoal. Durante a transferência da chave o Git-sync pode falhar temporariamente. A última publicação válida continua disponível. Se não conseguires identificar a entrada ou se a chave estiver em uso noutro local, recorre à [rotação de chave](#recuperacao).
+3. Adiciona a mesma chave pública às **Deploy keys** do repositório, sem marcar **Allow write access**. Volta a verificar a leitura.
+
+   ```bash
+   ./manage.sh test-auth
+   ```
+
+4. Se a instalação já estiver ativa, pede `./manage.sh sync` e consulta `./manage.sh status`. Se interrompeste a primeira instalação, termina com `./manage.sh setup`.
+
+**Não apagues `secrets/` para revogar uma autorização.** Apagar a chave local pode impedir futuras sincronizações e mantém o registo no GitHub. O comando `test-auth` usa `git ls-remote` para consultar a branch. Um teste bem-sucedido confirma a leitura, mas não permite concluir se a escrita está desativada. Confirma essa permissão na página do repositório.
 
 ### Testes locais
 
