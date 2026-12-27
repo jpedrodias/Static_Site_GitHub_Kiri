@@ -227,7 +227,7 @@ Se o site já funciona e apenas acrescentaste este guia, não precisas de repeti
 
 ### Adicionar repositórios na mesma instalação
 
-Migra uma instalação existente segundo o [procedimento do guia principal](README.md#rotas), preservando o `.env` e o caminho da pasta. Para configurar rotas adicionais, edita os exemplos fictícios antes de aplicar. O ficheiro é opcional.
+Para uma instalação antiga sem `check-upgrade`, usa o [gestor externo do ZIP](README.md#migracao), preservando o `.env` e o caminho da pasta. Nas restantes instalações, compara a versão com `./manage.sh check-upgrade` e consulta o [procedimento de atualização da aplicação](README.md#upgrade). O acesso ao GitHub requer saída HTTPS para `codeload.github.com`. Também podes usar um ZIP local de confiança. Reserva uma janela de manutenção e confirma todos os sites depois da atualização.
 
 ```bash
 cp -i routes.example.json routes.json

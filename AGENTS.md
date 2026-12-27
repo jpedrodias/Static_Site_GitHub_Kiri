@@ -14,6 +14,8 @@ O projeto publica sites estáticos já gerados a partir de um ou vários reposit
 - `publish.py` é executado em cada publicador, sem rede e sem dependências dos restantes módulos. Copia a seleção, valida-a e altera a ligação `current` atomicamente. Respeita a retenção, incluindo após reinício.
 - `diagnostics.py` consulta as revisões, datas, falhas, permissões, processos, espaço ocupado e respostas HTTP. A exportação JSON é destinada à administração local.
 - `images.py` fixa as três imagens por projeto, verifica todas as rotas e serviços e gere a reversão. `schedule.py` gere cron ou systemd de utilizador, com uma tarefa por instalação.
+- `releases.py` compara distribuições públicas do GitHub e pacotes ZIP locais ou HTTPS. Mantém a lista de ficheiros de execução sincronizada com `tools/package.py`. A comparação não executa código do candidato.
+- `upgrade.py` substitui a aplicação sob o bloqueio de gestão e usa um processo novo para a ativar. A pasta de trabalho é o destino quando se usa o gestor externo de uma distribuição de confiança. Preserva `.state/upgrade-pending.json` e `.state/upgrade-previous.json` para recuperação. Estes ficheiros privados incluem código e configuração gerada.
 - `config/git-sync/askpass.sh` fornece a frase ao OpenSSH. `known_hosts` fixa a identidade do GitHub. `observe.sh` mantém o Git-sync em primeiro plano e transforma eventos de sucesso ou erro em marcas locais sem reenviar a saída Git bruta.
 - `tools/package.py` constrói o ZIP a partir de uma lista explícita. O `compose.yml` de distribuição contém apenas o aviso de instalação. O gestor substitui-o na instalação ativa.
 - `tests/` contém os testes descritos no fim deste guia. Mantém `manage.sh` e os auxiliares shell com finais de linha LF e permissão de execução na distribuição.
@@ -134,6 +136,9 @@ Consulta `.state/updates.log` com cron ou o diário da unidade `static-web-<PROJ
 | `check-updates` | Descarregar e comparar as imagens sem substituir os contentores. |
 | `update` | Atualizar as imagens do projeto. |
 | `rollback` | Repor o conjunto anterior de imagens. |
+| `check-upgrade` | Comparar a aplicação com a branch pública ou o ZIP selecionado, sem aplicar. |
+| `upgrade` | Guardar a versão anterior da aplicação, aplicar e verificar serviços e rotas. Aceita `--repo` e `--branch` ou `--zip`, além de `--sha256`. |
+| `rollback-upgrade` | Repor a aplicação anterior se os ficheiros geridos e a configuração continuarem compatíveis com a cópia. |
 | `uninstall` | Retirar agendamento, contentores e registos de instalação e imagens. Conserva configurações locais, dados, credenciais e imagens. |
 
 Sem ID, os comandos SSH e `sync` usam `main`. As consultas sem ID abrangem a instalação. `_scheduled` é reservado ao agendador. A gestão das chaves usa os ficheiros desejados. As operações de serviço usam o estado instalado.
@@ -159,6 +164,7 @@ A distribuição é criada a partir de uma pasta de desenvolvimento com o Compos
 
 - `test_service.py` cobre publicação, filtros, retenção, versões e rollback simulado. `test_routes.py` cobre validação, isolamento, herança e a geração de Compose com 1, 5, 10 e 20 origens.
 - `test_deployment.py` cobre migração, alterações incrementais, falhas prévias, recuperação e imagens. `test_diagnostics.py` verifica as marcas e a contagem em disco.
+- `test_upgrade.py` valida as origens e os ZIP, a comparação sem instalação, a migração com gestor externo e a recuperação da aplicação. Usa HTTP local e executáveis de teste para os dois motores.
 - `test_integration.py` usa Nginx local numa porta efémera. `test_engine.py` cria projetos descartáveis para testar os serviços reais, sincronização, falhas, recuperação, reinícios e troca de imagens.
 - Atualiza os modelos, testes e guias em português europeu quando mudares a configuração. Preserva as 14 variáveis atuais, os comandos sem argumentos adicionais, os nomes dos serviços principais, os dados instalados, as chaves e a compatibilidade Kiri/Docker.
 - Em alterações de segurança, confirma que cada volume e segredo está limitado ao serviço necessário e que o Nginx não consegue expor ficheiros privados. Testa uma sequência válida, inválida e novamente válida.

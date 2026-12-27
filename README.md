@@ -10,7 +10,8 @@ Este projeto publica sites estáticos a partir do GitHub num **LXC Debian em Pro
 |---|---|
 | Instalar pela primeira vez | [Preparar o LXC](#preparacao) · [Obter a aplicação](#instalacao) · [Configurar o .env](#primeiro-env) · [Confirmar a publicação](#primeira-publicacao) |
 | Testar em paralelo ou acrescentar um site | [Ensaio na porta 8090](#ensaio) · [Segundo repositório](#segundo) · [Desativar, reativar ou remover a rota](#gerir-segundo) |
-| Configurar rotas manualmente ou atualizar uma instalação | [Ficheiro routes.json](#rotas) · [Migração](#migracao) |
+| Atualizar uma instalação existente | [Primeira atualização de uma versão antiga](#migracao) · [GitHub ou ZIP](#upgrade) · [Repor a aplicação anterior](#rollback-upgrade) |
+| Configurar rotas manualmente | [Ficheiro routes.json](#rotas) |
 | Autorizar o acesso ao GitHub | [Deploy Key só de leitura](#ssh) · [Corrigir uma chave pessoal](#chave-pessoal) |
 | Escolher o que publicar | [As 14 variáveis do .env](#configuracao) · [Pasta pública](#publicacao) |
 | Confirmar que está a funcionar | [Verificação](#verificacao) · [Cloudflare Tunnel](#tunnel) |
@@ -562,15 +563,31 @@ O gestor compara o estado desejado com `.state/settings.json`. Antes da ativaç�
 
 <a id="migracao"></a>
 
-### Migrar uma instalação desta aplicação
+### Primeira atualização de uma instalação antiga
 
-1. Guarda a versão em uso, o `.env`, o Compose gerado, `config/`, `.state/`, `repo/` e as credenciais como descrito na secção 9. Reserva uma janela de manutenção para a primeira migração.
-2. Extrai a nova versão para uma pasta de preparação. Na instalação existente, atualiza `manage.sh`, os módulos em `config/manager/`, os modelos `.in` e os auxiliares em `config/git-sync/`. Preserva os ficheiros gerados, o `compose.yml` instalado, os dados, o caminho absoluto e a conta. Não extraias o ZIP sobre a instalação ativa.
-3. Confirma os modos com `chmod +x manage.sh config/git-sync/*.sh`. Mantém as 14 variáveis existentes. Começa sem rotas adicionais.
-4. Executa `./manage.sh validate`, `./manage.sh plan` e `./manage.sh apply`. O gestor reconhece o estado antigo e conserva os identificadores de dados e chaves do site principal. A primeira alteração das montagens pode recriar os três contentores.
-5. Confirma `./manage.sh status`, `./manage.sh doctor`, o HTTP e o conteúdo da raiz. Só depois acrescenta as novas rotas.
+Entra na pasta da instalação com a conta habitual, sem `sudo`. Se `./manage.sh help` já indicar `check-upgrade`, segue diretamente para [atualizar a aplicação](#upgrade). Caso contrário, usa uma vez o gestor incluído num ZIP novo de confiança. Funciona nas instalações de um ou vários sites que já tenham `.state/settings.json`, `.state/images.json` e o Compose gerado pelo gestor.
 
-Se houver uma interrupção durante a aplicação, o gestor guarda um registo em `.state/transaction.json`. O próximo comando de gestão que use o bloqueio tenta recuperar os ficheiros e serviços anteriores. Corrige os ficheiros desejados antes de repetir `apply`. Se a recuperação automática falhar, repõe a cópia completa da versão anterior no mesmo caminho, com a mesma conta e as respetivas imagens locais. A recuperação da configuração é independente de `rollback`, que atua nas imagens.
+1. Confirma o destino com `pwd` e `./manage.sh status`. Guarda uma [cópia de segurança](#recuperacao) e reserva uma janela de manutenção. A primeira migração pode recriar os três contentores iniciais. Mantém a conta, o caminho, o nome do projeto, o motor e as 14 variáveis. Deixa a adição de rotas para depois da atualização.
+2. Coloca o novo pacote `Static_Site_GitHub_Kiri.zip` na tua pasta pessoal. Confirma a origem e compara o resultado de `sha256sum ~/Static_Site_GitHub_Kiri.zip` com o valor fornecido por quem distribuiu o pacote, se disponível. **O gestor externo vai executar código deste ZIP.**
+3. Na pasta do serviço existente, extrai o pacote para uma pasta temporária e pede a comparação. Mantém a mesma sessão e o mesmo diretório de trabalho.
+
+```bash
+pacote="$HOME/Static_Site_GitHub_Kiri.zip"
+tmp=$(mktemp -d)
+python3 -IB -m zipfile -e "$pacote" "$tmp"
+gestor="$tmp/Static_Site_GitHub_Kiri/config/manager/manage.py"
+python3 -IB "$gestor" check-upgrade --zip "$pacote"
+```
+
+4. Revê os ficheiros a alterar. Na versão de origem única, confirma que o gestor anuncia a migração. Se tudo estiver correto, aplica na mesma pasta.
+
+```bash
+python3 -IB "$gestor" upgrade --zip "$pacote"
+```
+
+5. Confirma `./manage.sh status`, `./manage.sh routes`, `./manage.sh doctor` e abre os endereços no navegador. Nas próximas atualizações já podes usar `./manage.sh upgrade`. Conserva uma cópia do ZIP para recuperação.
+
+O gestor externo usa a pasta **onde executas o comando** como destino. Evita extrair o ZIP sobre o serviço ou fazer `git pull` na instalação ativa. O `compose.yml` distribuído contém apenas o aviso de instalação. O gestor conserva o Compose em uso até validar o candidato.
 
 ### Capacidade e retenção
 
@@ -705,6 +722,9 @@ Executa estes comandos na pasta da instalação, com a mesma conta. Em operaçõ
 | `check-updates` | Descarregar e comparar as imagens sem substituir os contentores. |
 | `update` | Atualizar as imagens do projeto. |
 | `rollback` | Repor o conjunto anterior de imagens. |
+| `check-upgrade` | Comparar os ficheiros da aplicação com o GitHub ou um ZIP de confiança, sem instalar. |
+| `upgrade` | Guardar a versão anterior, atualizar a aplicação e verificar os serviços e rotas. Consulta [as opções de origem](#upgrade). |
+| `rollback-upgrade` | [Repor a última versão da aplicação](#rollback-upgrade) a partir da cópia local. |
 | `uninstall` | Retirar agendamento, contentores e registos de instalação e imagens. Conserva configurações locais, dados, credenciais e imagens. |
 
 Sem ID, os comandos SSH e `sync` usam `main`. As consultas sem ID abrangem a instalação. `_scheduled` é reservado ao agendador. A gestão das chaves usa os ficheiros desejados. As operações de serviço usam o estado instalado.
@@ -722,13 +742,14 @@ Depois do `setup`, podes validar o Compose com `kiri compose config --quiet` ou 
 3. Os contentores têm `restart: unless-stopped`. Deixa o site ativo. Se usaste `./manage.sh stop`, volta a iniciar com `./manage.sh start`.
 4. No próximo reinício planeado, confirma o HTTP a partir da máquina do túnel antes de iniciares sessão no LXC. Depois corre `./manage.sh status` e verifica a sincronização. O agendamento das imagens tem requisitos separados.
 
-### Conteúdos, imagens e sistema operativo
+### Conteúdos, aplicação, imagens e sistema operativo
 
 | Componente | Quando muda | Como verificar |
 |---|---|---|
 | Conteúdo do site | Git-sync consulta o GitHub a cada `60s` por omissão. | `./manage.sh status` e `./manage.sh logs` |
 | Imagens de Nginx, Git-sync e Python | Com agendador disponível, diariamente às `03:00` de Lisboa por omissão. | `./manage.sh status` e registos do agendador |
-| Debian do LXC, Kiri ou Docker, Proxmox e scripts do projeto | Gestão separada a cargo do administrador. | Rotina de manutenção do servidor |
+| Gestor, modelos e auxiliares da aplicação | A pedido, com `./manage.sh upgrade`. | `./manage.sh check-upgrade` |
+| Debian do LXC, Kiri ou Docker e Proxmox | Gestão separada a cargo do administrador. | Rotina de manutenção do servidor |
 
 O processo usa imagens publicadas pelos fornecedores. Não executa APT nos contentores nem garante que todas as falhas de segurança já tenham correção na série selecionada. Revê periodicamente o suporte das séries. As imagens iniciais são `nginx:1.30-trixie`, `registry.k8s.io/git-sync/git-sync:v4.8.1` e `python:3.13-slim-trixie`.
 
@@ -748,11 +769,75 @@ Com `AUTO_UPDATE=true`, consulta o fim de `./manage.sh status`. A opção no `.e
 - **user** indica um temporizador systemd da conta. Usa `systemctl --user list-timers --all` e `loginctl show-user "$USER" -p Linger`. Para o nome de projeto inicial, consulta `journalctl --user -u static-web-static-site-user-update.service -n 100 --no-pager`. Para outro nome, a unidade segue o formato `static-web-<PROJECT_NAME>-user-update.service`. Se depender da sessão, o administrador pode ativar a persistência da conta com `sudo loginctl enable-linger pedrodias`, ajustando o utilizador.
 - **Sem agendador** significa que o site e a sincronização de conteúdos podem funcionar, mas as imagens não serão atualizadas automaticamente. Disponibiliza cron ou systemd de utilizador, repete `./manage.sh setup` e confirma com `./manage.sh status`. Entretanto, podes usar `./manage.sh update`.
 
-### Atualizar e reverter
+### Atualizar e reverter as imagens
 
 Uma atualização pode causar uma breve interrupção. O gestor compara o estado anterior e posterior das rotas e dos serviços. As rotas que respondiam têm de continuar a servir o respetivo índice. Uma rota já indisponível não provoca por si só a reversão. Cada família de imagens é consultada uma vez por ciclo. Com `AUTO_ROLLBACK=true`, tenta repor as imagens anteriores se a substituição falhar. Esta opção também se aplica ao comando manual `./manage.sh update`. Se nenhuma rota estiver disponível, a atualização é adiada. Evita limpezas globais que eliminem as etiquetas de recuperação.
 
 Para verificar sem aplicar, usa `./manage.sh check-updates`. Para aplicar, usa `./manage.sh update` e confirma com `./manage.sh status`. Se precisares de repor as imagens, usa `./manage.sh rollback`. Se o problema for uma alteração no **conteúdo da página**, reverte o commit na branch do GitHub e pede `./manage.sh sync`. O rollback das imagens não altera commits nem repõe o `.env`.
+
+<a id="upgrade"></a>
+
+### Atualizar a aplicação a partir do GitHub ou de um ZIP
+
+O comando atua **na instalação inteira**, incluindo todas as origens. O agendamento de imagens continua independente. Em instalações antigas sem estes comandos, faz primeiro a [migração com o gestor externo](#migracao).
+
+Na pasta da instalação, confirma a conta, o projeto, a porta e os sites em execução. Guarda uma cópia de segurança antes de atualizar. Pode haver uma breve interrupção durante a substituição dos contentores.
+
+```bash
+pwd
+./manage.sh status
+./manage.sh check-upgrade
+```
+
+Por omissão, o gestor compara a instalação com a branch `main` de [jpedrodias/Static_Site_GitHub_Kiri](https://github.com/jpedrodias/Static_Site_GitHub_Kiri). Obtém o arquivo da branch por HTTPS em `codeload.github.com`. Funciona mesmo quando instalaste a aplicação por ZIP e não existe uma pasta `.git`.
+
+O resultado mostra o SHA-256 do ZIP, os identificadores das duas versões e os ficheiros a criar ou substituir. Os identificadores representam o conteúdo do código. Uma diferença pode ser uma versão mais antiga ou uma personalização local. A comparação dispensa o motor e não executa código do pacote candidato.
+
+**Escolhe apenas uma origem de confiança.** A atualização executa o código escolhido com as permissões da conta que gere o motor. A origem da aplicação é independente de `GIT_REPO` e das Deploy Keys dos sites. As opções são válidas só para a execução atual.
+
+| Origem | Comando de comparação |
+|---|---|
+| Projeto oficial, branch `main` | `./manage.sh check-upgrade` |
+| Outro repositório público compatível | `./manage.sh check-upgrade --repo https://github.com/dono/projeto --branch main` |
+| Outra branch de um repositório público | `./manage.sh check-upgrade --repo dono/projeto --branch testes` |
+| ZIP local, incluindo o de um projeto privado | `./manage.sh check-upgrade --zip ~/Downloads/versao.zip` |
+| ZIP por HTTPS | `./manage.sh check-upgrade --zip https://exemplo.org/versao.zip` |
+
+Para instalar, **repete as mesmas opções** com `upgrade`. Com a origem oficial e a branch predefinida, basta executar o comando seguinte.
+
+```bash
+./manage.sh upgrade
+```
+
+Para garantir que o ficheiro não mudou entre a comparação e a instalação, acrescenta `--sha256` seguido dos 64 caracteres apresentados. O exemplo seguinte pede o valor na consola. A confirmação do mesmo conteúdo só comprova a origem se obtiveste o valor de uma fonte de confiança.
+
+```bash
+read -r -p "SHA-256 do ZIP verificado > " soma
+./manage.sh upgrade --zip ~/Downloads/versao.zip --sha256 "$soma"
+```
+
+O ZIP pode ter os ficheiros na raiz ou numa única pasta. Deve incluir os módulos de atualização, o gestor, os modelos e os auxiliares desta aplicação. São recusados ficheiros locais de instalação, ligações simbólicas, caminhos perigosos, componentes desconhecidos em `config/` e pacotes incompatíveis. Limites de 16 MiB para a transferência, 8 MiB após descompressão, 1 MiB por ficheiro e 512 entradas.
+
+**O que muda durante a atualização**
+
+1. O gestor exige uma instalação a funcionar, com publicação válida em todas as rotas ativas. Se houver alterações pendentes no `.env` ou em `routes.json`, revê-as antes de atualizar. Usa `./manage.sh plan` e `./manage.sh apply` apenas se as quiseres aplicar.
+2. O gestor guarda o código anterior e os ficheiros gerados que pode alterar. Só instala `manage.sh`, módulos em `config/manager/`, modelos e auxiliares conhecidos. Conserva o `.env`, `routes.json`, conteúdos, chaves e imagens. O histórico Git, a documentação, os testes e o ZIP local ficam como estavam. Numa instalação clonada, o Git poderá indicar ficheiros modificados.
+3. O novo gestor valida o Compose e o Nginx, aplica a configuração e confirma os serviços, o índice das rotas ativas e o HTTP 404 das desativadas. Se a operação falhar, tenta repor a versão anterior mesmo com `AUTO_ROLLBACK=false`, opção que rege apenas as imagens.
+4. No fim, confirma `./manage.sh status`, `./manage.sh routes` e `./manage.sh doctor`. Se a versão já corresponder à origem, o comando termina sem recriar contentores nem substituir a cópia anterior.
+
+<a id="rollback-upgrade"></a>
+
+### Repor a aplicação anterior
+
+```bash
+./manage.sh rollback-upgrade
+```
+
+Este comando usa a cópia da última atualização bem-sucedida em `.state/upgrade-previous.json`, sem descarregar outro ZIP. Recria os serviços e verifica as rotas. A reposição consome essa cópia. Se a versão antiga não tinha os comandos novos, usa novamente o gestor externo para a atualização seguinte.
+
+Se os ficheiros geridos ou a configuração tiverem mudado entretanto, o gestor bloqueia a reposição para evitar perder alterações. Usa a tua [cópia de segurança](#recuperacao) se precisares de restaurar uma instalação completa. Para repor só as imagens usa `./manage.sh rollback`. Para corrigir conteúdos reverte o commit no repositório do site.
+
+Se houver uma interrupção, conserva `.state/upgrade-pending.json`. O próximo comando que obtenha o bloqueio de gestão tenta repor o estado anterior e pede que revejas a instalação. Se o gestor não arrancar, usa o [gestor externo de confiança](#migracao) na mesma pasta e executa `python3 -IB "$gestor" upgrade --zip "$pacote"` para retomar a recuperação. Em alterações normais das rotas, o registo correspondente é `.state/transaction.json`.
 
 <a id="recuperacao"></a>
 

@@ -162,7 +162,8 @@ def doctor(p, key=None):
         return True
 
     check("configuração local", lambda: routes.desired(p))
-    check("operação concluída", lambda: not (STATE/"transaction.json").exists())
+    check("operação concluída", lambda: not any((STATE/name).exists()
+          for name in ("transaction.json", "upgrade-pending.json")))
     if p is None:
         raise Problem("Serviço sem instalação. Verifique a configuração e execute setup.")
     sites = select(p, key)

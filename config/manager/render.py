@@ -32,11 +32,16 @@ def source_values(site):
             ("./config/git-sync/askpass.sh", "/etc/site-sync/askpass.sh"),
             ("./config/git-sync/known_hosts", "/etc/site-sync/known_hosts")))
     partial = site.env["PUBLISH_DIR"] != "./"
+    sync_code = (ROOT/"config/git-sync/observe.sh").read_text()
+    if site.private:
+        # Os bind mounts de ficheiros individuais conservam o inode antigo após os.replace.
+        sync_code += "".join((ROOT/"config/git-sync"/name).read_text()
+                             for name in ("askpass.sh", "known_hosts"))
     return dict(site.env, SITE_ID=site.sid, SUFFIX=site.suffix, KEEP=site.keep,
                 GIT_TREE=relative(site.git), WEB_TREE=relative(site.web),
                 RUN_UID=site.uid, RUN_GID=site.gid, SSH_MOUNTS=mounts,
                 PUBLISH_CODE=ident((ROOT/"config/manager/publish.py").read_text()),
-                SYNC_CODE=ident((ROOT/"config/git-sync/observe.sh").read_text()),
+                SYNC_CODE=ident(sync_code),
                 SSH_ENV=SSH_ENV if site.private else "",
                 PARTIAL_FILTER="blob:none" if partial else "",
                 SPARSE_FILE="/etc/site-sync/sparse-checkout" if partial else "",
