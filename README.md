@@ -12,6 +12,7 @@ Este projeto publica sites estáticos a partir do GitHub num **LXC Debian em Pro
 | Testar em paralelo ou acrescentar um site | [Ensaio na porta 8090](#ensaio) · [Segundo repositório](#segundo) · [Desativar, reativar ou remover a rota](#gerir-segundo) |
 | Atualizar uma instalação existente | [Primeira atualização de uma versão antiga](#migracao) · [GitHub ou ZIP](#upgrade) · [Repor a aplicação anterior](#rollback-upgrade) |
 | Configurar rotas | [Ficheiro routes.json](#rotas) · [Ligar uma aplicação por proxy](#proxy) |
+| Servir uma aplicação numa subpasta | [Prefixo público](#prefixo-publico) · [Flask](#proxy-flask) · [FastAPI](#proxy-fastapi) · [Testar o encaminhamento](#testar-prefixo) |
 | Autorizar o acesso ao GitHub | [Deploy Key só de leitura](#ssh) · [Corrigir uma chave pessoal](#chave-pessoal) |
 | Escolher o que publicar | [As 14 variáveis do .env](#configuracao) · [Pasta pública](#publicacao) |
 | Confirmar que está a funcionar | [Verificação](#verificacao) · [Cloudflare Tunnel](#tunnel) |
@@ -231,6 +232,7 @@ Se aparecer HTTP 503, pode faltar a primeira publicação. Verifica a pasta e a 
 
 - [Confirmar a sincronização após um commit](#verificacao) e [verificar o agendamento das imagens](#atualizacoes).
 - [Adicionar o segundo repositório](#segundo) na mesma instalação. Mantém a tua porta e segue diretamente para `./manage.sh add segundo`.
+- [Ligar uma aplicação HTTP](#proxy) em `/loja/` e [preparar os links da aplicação](#prefixo-publico).
 - [Configurar o Cloudflare Tunnel](#tunnel) se quiseres publicar o domínio através de outra máquina.
 - [Parar, voltar a iniciar ou desinstalar o serviço](#retirar).
 
@@ -550,14 +552,14 @@ Para configurar manualmente, acrescenta este objeto à lista `routes`, conserva 
 }
 ```
 
-O navegador mantém o domínio público. O pedido `/loja?lang=pt` recebe HTTP 308 para `/loja/?lang=pt`. O caminho mais específico tem prioridade, incluindo dentro de uma rota de proxy.
+O navegador mantém o domínio público. O pedido `/loja?lang=pt` recebe HTTP 308 para `/loja/?lang=pt`. O caminho mais específico tem prioridade, incluindo dentro de uma rota de proxy. Se a aplicação já serve `/about/` internamente, mantém `strip_prefix: true` e [prepara os links para a subpasta](#prefixo-publico).
 
-| Pedido público | `strip_prefix` | Caminho recebido pela aplicação |
-|---|---|---|
-| `/loja/produtos/42?cor=azul` | `true` (por omissão) | `/produtos/42?cor=azul` |
-| `/loja/produtos/42?cor=azul` | `false` | `/loja/produtos/42?cor=azul` |
+| Pedido público | `strip_prefix` | Caminho recebido pela aplicação | `X-Forwarded-Prefix` |
+|---|---|---|---|
+| `/loja/produtos/42?cor=azul` | `true` (por omissão) | `/produtos/42?cor=azul` | `/loja` |
+| `/loja/produtos/42?cor=azul` | `false` | `/loja/produtos/42?cor=azul` | Ausente |
 
-Com `--strip-prefix false`, a aplicação trata o caminho completo. Ao remover o prefixo, o Nginx envia `X-Forwarded-Prefix: /loja`. Prepara a aplicação para gerar links, formulários e redirecionamentos com a base pública correta. Em Flask, consulta o [guia de ProxyFix](https://flask.palletsprojects.com/en/stable/deploying/proxy_fix/) e configura apenas os cabeçalhos e intermediários de confiança. O Nginx adapta cookies com `Path=/` para `Path=/loja/`. Usa nomes distintos para as sessões de cada aplicação.
+Usa `--strip-prefix false` se a aplicação já trata o caminho completo, incluindo `/loja/`. Neste modo, acrescentar o prefixo outra vez produziria endereços como `/loja/loja/about/`.
 
 **Rede e HTTPS.** A ligação do contentor `web` ao destino usa HTTP sem cifragem. Escolhe uma rede privada de confiança. Na mesma máquina, indica um IPv4 privado do anfitrião acessível ao contentor e configura a aplicação para escutar nessa interface. `127.0.0.1` dentro de `web` refere-se ao próprio contentor. Evita apontar para a porta de entrada da própria instalação. Se usares Cloudflare Tunnel, podes conservar o destino do túnel. O Nginx substitui os cabeçalhos de encaminhamento pelo endereço do par imediato, pelo anfitrião pedido e pelo protocolo que recebeu. Se o TLS terminar antes do Nginx, configura o URL público HTTPS na aplicação e testa os redirecionamentos e cookies.
 
@@ -574,6 +576,159 @@ Com `--strip-prefix false`, a aplicação trata o caminho completo. Ao remover o
 `routes`, `status` e `doctor` consultam o caminho público da rota através do Nginx local com um GET sem credenciais, sem seguir redirecionamentos. O tempo em `response_ms` mede a resposta até aos cabeçalhos. Com `web` em execução, respostas 2xx, 3xx, 401 e 403 indicam uma rota ativa. Outros 4xx indicam uma rota degradada, por exemplo uma API sem página inicial. Um erro 5xx ou a falta de resposta indica indisponibilidade. O código `0` significa que a consulta local não conseguiu obter uma resposta HTTP em tempo útil. Confirma também o funcionamento pelo domínio público.
 
 `apply` e as atualizações verificam o redirecionamento local ou o bloqueio no Nginx. Uma aplicação externa parada não impede a manutenção dos sites Git. Os comandos SSH, `sync` e `storage` só admitem IDs de origens Git. `sync-all` ignora proxies.
+
+<a id="prefixo-publico"></a>
+
+### Preparar a aplicação para o prefixo público
+
+**`/about/` e `/loja/about/` podem coexistir.** O primeiro endereço abre o site do repositório `about`. No segundo, o Nginx escolhe a rota `loja` e, com `strip_prefix: true`, entrega `/about/` à aplicação externa. A aplicação pode continuar a definir a rota `/about/` sem ter `/loja` fixo no código.
+
+| Quem | Responsabilidade |
+|---|---|
+| Administrador | Define `path` e `upstream` em `routes.json`. Para mudar o prefixo, edita `path`, revê `./manage.sh plan` e executa `./manage.sh apply`. |
+| Nginx | Retira o prefixo do pedido e substitui qualquer `X-Forwarded-Prefix` enviado pelo cliente pelo prefixo configurado, sem a barra final. Por exemplo, `/servicos/loja/` produz `/servicos/loja`. |
+| Aplicação externa | Mantém as rotas internas em `/` e `/about/`. Usa o prefixo recebido em cada pedido para gerar os endereços que devolve ao navegador. |
+
+O cabeçalho `X-Forwarded-Prefix` segue no pedido do Nginx à aplicação. O Nginx preserva o HTML, o CSS e o JavaScript da resposta. Se a loja devolver `href="/about/"`, o navegador pede a página do repositório. Um link como `href="about/"` depende da pasta atual e pode falhar numa página profunda.
+
+Gera os endereços com as funções da aplicação, incluindo imagens, folhas de estilo, scripts, ações de formulários e redirecionamentos. Se a aplicação só funcionar na raiz e não permitir configurar a base pública, considera um subdomínio próprio.
+
+**Confia apenas no Nginx da instalação.** Nos exemplos seguintes, a firewall só permite ligações à porta da aplicação a partir do proxy de confiança. Um cliente com acesso direto à porta poderia forjar o cabeçalho. A validação do formato do prefixo, por si só, não identifica o remetente.
+
+Escolhe **um** dos exemplos. Na máquina da aplicação externa, usa uma pasta de teste separada e ativa um ambiente virtual Python. Em Debian, o comando `venv` requer o pacote `python3-venv`.
+
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+```
+
+Guarda o ficheiro nessa pasta. Substitui `192.168.1.20` pelo IPv4 privado da máquina e confirma que a porta coincide com `upstream`. Os comandos mantêm a aplicação em primeiro plano. Usa outro terminal para os testes e `Ctrl+C` para terminar. O gestor e os contentores do site mantêm as dependências atuais.
+
+<a id="proxy-flask"></a>
+
+<details>
+<summary><strong>Flask com ProxyFix e url_for</strong></summary>
+
+Guarda o exemplo em `loja_flask.py`. O [ProxyFix do Werkzeug](https://werkzeug.palletsprojects.com/en/stable/middleware/proxy_fix/) usa um único valor de `X-Forwarded-Prefix` para definir `SCRIPT_NAME`. O [`url_for` do Flask](https://flask.palletsprojects.com/en/stable/quickstart/#url-building) inclui esse prefixo ao gerar os caminhos durante o pedido.
+
+```python
+from flask import Flask, redirect, render_template_string, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+app = Flask(__name__)
+app.wsgi_app = ProxyFix(app.wsgi_app, x_for=0, x_proto=0, x_prefix=1)
+
+
+@app.get("/")
+def inicio():
+    return render_template_string("""
+        <a href="{{ url_for('sobre') }}">Sobre a loja</a>
+        <form method="post" action="{{ url_for('abrir') }}">
+          <button>Abrir</button>
+        </form>
+    """)
+
+
+@app.get("/about/")
+def sobre():
+    return "Sobre a loja"
+
+
+@app.post("/abrir")
+def abrir():
+    return redirect(url_for("sobre"), code=303)
+```
+
+```bash
+python3 -m pip install Flask gunicorn
+python3 -m gunicorn --bind 192.168.1.20:5000 loja_flask:app
+```
+
+Num modelo Jinja, `{{ url_for('static', filename='estilo.css') }}` gera o caminho da folha de estilo. Para um pedido JavaScript, podes guardar `{{ url_for('sobre') }}` num atributo `data-url` e usar `fetch(elemento.dataset.url)`. Assim, o código também funciona se mudares o prefixo.
+
+</details>
+
+<a id="proxy-fastapi"></a>
+
+<details>
+<summary><strong>FastAPI com root_path por pedido e request.url_for</strong></summary>
+
+Guarda o exemplo em `loja_api.py`. O FastAPI usa o [`root_path` do ASGI](https://fastapi.tiangolo.com/advanced/behind-a-proxy/) para localizar a aplicação. O adaptador `app` lê o cabeçalho e reconstrói o caminho público numa cópia do [contexto ASGI do pedido](https://www.starlette.io/middleware/#inspecting-or-modifying-the-request). Arranca `loja_api:app` sem `--root-path` para evitar que o servidor acrescente outro prefixo.
+
+```python
+import re
+
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+from starlette.datastructures import Headers
+
+api = FastAPI(openapi_url=None)
+
+
+async def app(scope, receive, send):
+    if scope["type"] == "http":
+        valores = Headers(scope=scope).getlist("x-forwarded-prefix")
+        if valores:
+            prefixo = valores[0]
+            if len(valores) != 1 or not re.fullmatch(r"(/[A-Za-z0-9_-]+)+", prefixo):
+                erro = PlainTextResponse("Prefixo inválido", status_code=400)
+                return await erro(scope, receive, send)
+            scope = dict(scope, root_path=prefixo, path=prefixo + scope["path"])
+            if scope.get("raw_path") is not None:
+                scope["raw_path"] = prefixo.encode("ascii") + scope["raw_path"]
+    await api(scope, receive, send)
+
+
+@api.get("/", response_class=HTMLResponse)
+async def inicio(request: Request):
+    sobre = request.url_for("sobre").path
+    abrir = request.url_for("abrir").path
+    return f"""
+        <a href="{sobre}">Sobre a loja</a>
+        <form method="post" action="{abrir}"><button>Abrir</button></form>
+    """
+
+
+@api.get("/about/", response_class=PlainTextResponse)
+async def sobre():
+    return "Sobre a loja"
+
+
+@api.post("/abrir")
+async def abrir(request: Request):
+    return RedirectResponse(request.url_for("sobre").path, status_code=303)
+```
+
+```bash
+python3 -m pip install fastapi uvicorn
+python3 -m uvicorn loja_api:app --host 192.168.1.20 --port 5000 --no-proxy-headers
+```
+
+Neste exemplo o adaptador trata apenas o prefixo. A opção `--no-proxy-headers` desativa o tratamento de IP e protocolo pelo Uvicorn. A aplicação usa caminhos no domínio atual e mantém a documentação interativa desativada.
+
+</details>
+
+<a id="testar-prefixo"></a>
+
+#### Testar os links, o formulário e a mudança de prefixo
+
+1. Na máquina da aplicação, antes de a expor, testa `curl -i http://192.168.1.20:5000/` e `curl -i http://192.168.1.20:5000/about/` com o endereço escolhido. Nos dois exemplos, a página inicial inclui `href="/about/"` e a segunda devolve `Sobre a loja`.
+2. Com a rota ativa, substitui o domínio abaixo pelo teu e testa a partir de um cliente. O último comando mostra a resposta ao formulário sem seguir o redirecionamento.
+
+```bash
+base=https://www.exemplo.pt
+curl -i "$base/about/"
+curl -i "$base/loja/"
+curl -i "$base/loja/about/"
+curl -i --data '' "$base/loja/abrir"
+```
+
+3. Confirma que `/about/` continua a servir o repositório. A página da loja deve conter `href="/loja/about/"` e `action="/loja/abrir"`. O terceiro pedido deve devolver `Sobre a loja` e o POST deve responder com HTTP 303 e `Location: /loja/about/`.
+4. Numa instalação de teste, muda apenas o `path` de `loja` para `/servicos/loja/`. Executa `./manage.sh validate`, `./manage.sh plan` e `./manage.sh apply`. Depois de o Nginx recarregar a configuração, repete os pedidos com o novo prefixo. O link e o redirecionamento devem passar para `/servicos/loja/about/` sem reiniciar a aplicação. Repõe o caminho inicial e volta a aplicar.
+
+**Confirma o conteúdo da resposta.** Durante a [recarga do Nginx](https://nginx.org/en/docs/control.html#reconfiguration), um pedido ainda pode ser tratado com a configuração anterior. Uma SPA na raiz pode devolver HTTP 200 com a página errada. Se aparecer o site principal, repete o GET numa nova ligação depois da recarga e verifica `./manage.sh routes`.
+
+Se a aplicação usar sessões, confirma no navegador o nome e o caminho do cookie. O Nginx adapta `Path=/` para `Path=/loja/`. Usa nomes distintos para cada aplicação e verifica novamente a sessão depois de mudar de caminho. Os [limites de isolamento no mesmo domínio](#encaminhamento) também se aplicam aos proxies.
 
 ### Campos de `routes.json`
 
@@ -961,6 +1116,7 @@ Revogar a chave no GitHub impede futuras leituras com essa chave. **O Nginx pode
 | O `setup` terminou sem HTTP válido ou aparece 503 | O teste inicial espera cerca de 60 segundos. Os serviços instalados podem continuar a tentar. Verifica a pasta, `index.html` em minúsculas e com conteúdo, `status` e `logs`. |
 | O site responde mas mostra uma versão antiga | Compara as revisões e o estado do publicador. Corrige a revisão recusada no GitHub, pede `sync` e volta a testar diretamente no LXC antes de investigar a cache. |
 | O proxy responde com 502 ou 504 | Verifica o endereço, a porta, a firewall e o serviço de destino a partir da rede do contentor `web`. Consulta `./manage.sh doctor loja` e `./manage.sh logs loja`. |
+| Um link da loja abre o site Git, faltam estilos ou aparece `/loja/loja/` | [Verifica os endereços devolvidos pela aplicação](#testar-prefixo). Confirma que o prefixo é aplicado uma única vez e que `strip_prefix` corresponde às rotas internas. |
 | O site abre no LXC, mas o túnel falha | Testa o IP do LXC e a porta a partir da máquina do túnel. Verifica `BIND_IP`, a firewall, o protocolo HTTP e o destino da rota. |
 | Erro de escrita nos volumes | Confirma o proprietário da instalação e o UID/GID indicado no `setup`. Com Docker rootless, o UID 0 do contentor corresponde ao utilizador local. O gestor não suporta Docker com `userns-remap`. |
 | As imagens não são atualizadas | Confirma o agendador, o acesso da conta ao motor, os registos e o resultado de `./manage.sh check-updates`. O serviço deve estar ativo para aplicar uma atualização. |

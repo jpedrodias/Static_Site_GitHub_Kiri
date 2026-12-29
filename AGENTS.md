@@ -41,7 +41,26 @@ Uma SPA só recorre ao índice da sua origem. Não reescrevas o HTML automaticam
 | Falha posterior de Git ou publicação | Mantém a última publicação válida. |
 | Rota desativada | HTTP 404. Subrotas ativas continuam a funcionar. |
 | Rota removida | Volta a aplicar-se a rota superior. Dados e chaves são conservados. |
-| Caminho inexistente numa rota funcional | HTTP 404 ou índice da própria SPA para pedidos elegíveis. |
+| Caminho inexistente numa rota Git funcional | HTTP 404 ou índice da própria SPA para pedidos elegíveis. |
+| HTTP 404 devolvido pela aplicação externa | Preserva a resposta da aplicação. Não uses o índice da SPA da rota superior. |
+
+### Prefixo público e responsabilidades do proxy
+
+Segue os [exemplos de integração do README](README.md#prefixo-publico). Reserva `/` para a origem Git principal. O administrador associa cada serviço ao seu caminho público em `routes.json`. O Nginx escolhe a rota antes de retirar o prefixo. Assim, `/about/` pode servir outro repositório e `/loja/about/` pode chegar à rota interna `/about/` da loja.
+
+| Configuração de `/loja/` | Pedido ao destino para `/loja/about/?lang=pt` | `X-Forwarded-Prefix` |
+|---|---|---|
+| `strip_prefix: true` (por omissão) | `/about/?lang=pt` | `/loja` |
+| `strip_prefix: false` | `/loja/about/?lang=pt` | Ausente |
+
+- **Nginx.** Mantém esta lógica em `config/manager/render.py`. Substitui ou elimina o cabeçalho recebido do cliente conforme o modo. Preserva os parâmetros. O prefixo inclui todos os segmentos, sem barra final. Evita reescrever HTML, CSS ou JavaScript. O encaminhamento de um pedido e a criação dos links da resposta são operações distintas.
+- **Aplicação externa.** Com remoção do prefixo, lê-o em cada pedido proveniente do proxy de confiança. Usa a raiz quando o cabeçalho estiver ausente. Gera links, endereços de recursos, pedidos JavaScript, ações de formulários e redirecionamentos através da base pública. Com o caminho completo, a aplicação já trata o prefixo. Evita duplicá-lo.
+- **Integração.** Em [Flask](README.md#proxy-flask), `ProxyFix` com `x_prefix=1` define `SCRIPT_NAME` para `url_for`. Em [FastAPI](README.md#proxy-fastapi), o adaptador do exemplo define `root_path` e recompõe o caminho no contexto ASGI de cada pedido para `request.url_for`. Não guardes a base numa variável global. Mantém estas dependências na aplicação externa.
+- **Confiança.** Limita o acesso direto ao destino ao proxy autorizado. O cliente pode forjar cabeçalhos se contornar o Nginx. Distingue o prefixo do protocolo público quando o TLS termina num túnel. Verifica os caminhos dos cookies de sessão e usa nomes distintos por aplicação.
+
+#### Instrução reutilizável para desenvolver uma aplicação externa
+
+> Prepara a aplicação para funcionar em `/` e sob um prefixo variável enviado pelo Nginx em `X-Forwarded-Prefix`. Mantém as rotas internas independentes do nome da pasta. Aceita o cabeçalho apenas do proxy de confiança. Gera todos os endereços públicos com o prefixo uma única vez. Testa a aplicação sem prefixo, em `/loja/` e em `/servicos/loja/`, incluindo recursos, formulário, redirecionamento e sessão. Indica como arrancar o serviço e verificar a integração.
 
 ### Configuração
 
@@ -171,6 +190,7 @@ A distribuição é criada a partir de uma pasta de desenvolvimento com o Compos
 - `test_deployment.py` cobre migração, alterações incrementais, falhas prévias, recuperação e imagens. `test_diagnostics.py` verifica as marcas e a contagem em disco.
 - `test_upgrade.py` valida as origens e os ZIP, a comparação sem instalação, a migração com gestor externo e a recuperação da aplicação. Usa HTTP local e executáveis de teste para os dois motores.
 - `test_integration.py` usa Nginx e uma aplicação HTTP em portas efémeras de loopback para testar também prefixos, métodos, cabeçalhos, isolamento, falhas e recuperação do proxy. `test_engine.py` cria projetos descartáveis para testar os serviços reais, sincronização, falhas, recuperação, reinícios e troca de imagens.
+- Ao alterar a gestão do prefixo, [testa também os endereços devolvidos pela aplicação](README.md#testar-prefixo). Confirma que um `X-Forwarded-Prefix` enviado pelo cliente é substituído ou omitido, que `/about/` continua no Git e que o POST da loja redireciona dentro da loja. Muda o `path` numa instalação de teste e repete sem reiniciar a aplicação externa. Entre recargas sucessivas, aguarda a saída dos processos anteriores do Nginx no ensaio local e verifica o conteúdo. A SPA da raiz também pode responder com HTTP 200.
 - Atualiza os modelos, testes e guias em português europeu quando mudares a configuração. Preserva as 14 variáveis atuais, os comandos sem argumentos adicionais, os nomes dos serviços principais, os dados instalados, as chaves e a compatibilidade Kiri/Docker.
 - Em alterações de segurança, confirma que cada volume e segredo está limitado ao serviço necessário e que o Nginx não consegue expor ficheiros privados. Testa uma sequência válida, inválida e novamente válida.
 - Revê `git diff` e `git status --short`. Mantém `.env`, `routes.json`, `.state/`, `secrets/`, `repo/` e os ficheiros gerados fora da distribuição e do Git. Inclui os novos ficheiros públicos na lista do empacotador. Regista os testes executados e os limites de validação.
