@@ -143,7 +143,7 @@ def verify(p, changed=(), since=0):
     if "publish" in changed and any(not (s.web/".status").read_text().startswith("OK ")
                                     for s in p.enabled_sites):
         raise Problem("O novo publicador não confirmou todas as publicações.")
-    print("Serviços e rotas verificados", ", ".join(sorted(required)))
+    print("Serviços e rotas verificados", ", ".join(sorted(required | p.proxies.keys())))
 
 
 def restore(p, data):

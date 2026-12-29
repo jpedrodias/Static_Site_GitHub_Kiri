@@ -4,6 +4,7 @@ from string import Template
 
 from project import ROOT, STATE, Problem, atomic, folder, ident
 from publish import components
+from routes import Proxy
 
 NGINX = STATE / "nginx/nginx.conf"
 COMPOSE = ROOT / "compose.yml"
@@ -58,14 +59,50 @@ def compose_text(p, images):
     return "".join(blocks)
 
 
+READ_ONLY = "if ($request_method !~ ^(GET|HEAD)$) { return 405; }"
+PROXY_METHODS = "if ($request_method !~ ^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$) { return 405; }"
+
+
+def proxy_location(route):
+    # Usar uma URI explícita em ambos os modos para enviar o caminho normalizado.
+    prefix = route.path[:-1] if route.strip_prefix else ""
+    uri = "/" if route.strip_prefix else route.path
+    return [
+        f"location {route.path} {{",
+        f"    {PROXY_METHODS}",
+        f"    proxy_pass {route.upstream}{uri};",
+        "    proxy_http_version 1.1;",
+        '    proxy_set_header Connection "";',
+        "    proxy_set_header Host $http_host;",
+        "    proxy_set_header X-Real-IP $remote_addr;",
+        '    proxy_set_header Forwarded "";',
+        "    proxy_set_header X-Forwarded-For $remote_addr;",
+        "    proxy_set_header X-Forwarded-Host $http_host;",
+        "    proxy_set_header X-Forwarded-Proto $scheme;",
+        '    proxy_set_header X-Forwarded-Port "";',
+        f'    proxy_set_header X-Forwarded-Prefix "{prefix}";',
+        "    proxy_ignore_headers X-Accel-Redirect;",
+        f"    proxy_cookie_path ~^/$ {route.path};",
+        "    proxy_connect_timeout 3s;",
+        "    proxy_read_timeout 60s;",
+        "}",
+    ]
+
+
 def locations(site):
     path = site.path
     lines = []
     if not site.enabled:
         return [f"location = {path[:-1]} {{ return 404; }}",
                 f"location {path} {{ return 404; }}"]
+    methods = PROXY_METHODS if isinstance(site, Proxy) else READ_ONLY
+    if path != "/":
+        lines += [f"location = {path[:-1]} {{",
+                  f"    {methods}",
+                  f"    return 308 {path}$is_args$args;", "}"]
+    if isinstance(site, Proxy):
+        return lines + proxy_location(site)
     if site.suffix:
-        lines.append(f"location = {path[:-1]} {{ return 308 {path}$is_args$args; }}")
         root = f"/srv/routes/{site.sid}/current/"
         mapping = f"alias {root};"
     else:
@@ -73,14 +110,14 @@ def locations(site):
         mapping = "root /srv/site/current;"
     # Testar o índice antes do fallback. Nunca redirecionar internamente para a rota pai.
     fallback = path + "index.html" if site.spa else "=404"
-    lines += [f"location {path} {{", f"    {mapping}",
+    lines += [f"location {path} {{", f"    {READ_ONLY}", f"    {mapping}",
               f"    if (!-f {root}index.html) {{ return 503; }}",
               f"    try_files $uri $uri/ {fallback};", "}"]
     return lines
 
 
 def nginx_text(p):
-    lines = [line for s in sorted(p.sites.values(), key=lambda s: s.path)
+    lines = [line for s in sorted(p.routes.values(), key=lambda s: s.path)
              for line in locations(s)]
     template = (ROOT / "config/nginx/nginx.conf.in").read_text()
     return template.replace("@LOCATIONS@", "\n".join("        " + line for line in lines))

@@ -32,7 +32,7 @@ HELP = """./manage.sh COMANDO [ID]
   validate / plan          Validar ou prever alterações, sem as aplicar
   setup / apply            Instalar ou aplicar as alterações necessárias
   routes                   Listar as rotas instaladas
-  add ID                   Adicionar uma rota (opções em add --help)
+  add ID                   Adicionar uma rota Git ou proxy (opções em add --help)
   remove ID                Remover e libertar a rota, conservando dados e chaves
   enable ID / disable ID   Ativar ou desativar uma rota adicional
   generate-key [ID]        Gerar uma chave SSH ou reutilizar a existente
@@ -41,11 +41,11 @@ HELP = """./manage.sh COMANDO [ID]
   rotate-key [ID]          Preparar e testar outra chave antes de a ativar
   start / stop / restart   Iniciar, parar ou reiniciar a instalação
   status [ID] [--json]     Consultar serviços, revisões, HTTP e agendamento
-  doctor [ID]              Diagnosticar a instalação e o acesso ao GitHub
-  storage [ID]             Consultar a ocupação do disco
+  doctor [ID]              Diagnosticar a instalação, o Git e os proxies
+  storage [ID]             Consultar a ocupação do disco das origens Git
   check-nginx              Mostrar a versão do Nginx
-  logs [ID]                Seguir os registos, Ctrl+C para terminar
-  sync [ID] / sync-all     Pedir a sincronização de uma ou de todas as origens
+  logs [ID]                Seguir os registos (proxy usa o Nginx partilhado)
+  sync [ID] / sync-all     Pedir a sincronização de uma ou de todas as origens Git
   check-updates            Descarregar e comparar imagens
   update / rollback        Atualizar ou repor imagens da instalação
   check-upgrade            Comparar a aplicação com o GitHub ou um ZIP, sem aplicar
@@ -67,10 +67,14 @@ def lock():
 
 
 def add_values(args):
-    parser = argparse.ArgumentParser(prog="./manage.sh add", add_help=False,
-                                     usage="%(prog)s ID --path /nome/ --git-repo URL --git-branch main --publish-dir ./public_html")
+    parser = argparse.ArgumentParser(prog="./manage.sh add", add_help=False, allow_abbrev=False,
+                                     description="Adicionar uma rota Git ou um proxy HTTP para a rede local.")
     parser.add_argument("-h", "--help", action="help", help="Mostrar opções.")
     parser.add_argument("id")
+    parser.add_argument("--type", choices=["git", "proxy"], help="Tipo de rota (por omissão, git).")
+    parser.add_argument("--upstream", help="Destino do proxy, por exemplo http://192.168.1.20:5000.")
+    parser.add_argument("--strip-prefix", choices=["true", "false"],
+                        help="Remover o prefixo ao encaminhar (por omissão, true).")
     for option in ("path", "git-repo", "git-branch", "publish-dir", "sync-interval"):
         parser.add_argument("--"+option)
     parser.add_argument("--spa-mode", choices=["true", "false"])
@@ -80,14 +84,39 @@ def add_values(args):
     key = values.pop("id")
     if values.pop("disabled"):
         values["enabled"] = False
-    if values["spa_mode"] is not None:
-        values["spa_mode"] = values["spa_mode"] == "true"
-    for field, prompt in (("path", "Rota HTTP"), ("git_repo", "Endereço GitHub"),
-                          ("git_branch", "Branch"), ("publish_dir", "Pasta pública")):
+    interactive = sys.stdin.isatty() and len(args) == 1
+    if interactive:
+        kind = input("Tipo de rota [1 Git / 2 proxy] (1) > ").strip().lower()
+        if kind in ("2", "proxy"):
+            values["type"] = "proxy"
+        elif kind not in ("", "1", "git"):
+            raise Problem("Escolha Git ou proxy.")
+    proxy = values["type"] == "proxy"
+    if proxy and any(values[k] is not None for k in
+                     ("git_repo", "git_branch", "publish_dir", "sync_interval", "spa_mode", "keep_previous")):
+        raise Problem("As opções Git não se aplicam a um proxy.")
+    if not proxy and (values["upstream"] is not None or values["strip_prefix"] is not None):
+        raise Problem("Use --type proxy para configurar um serviço HTTP.")
+    fields = [("path", "Rota HTTP")]
+    if proxy:
+        fields.append(("upstream", "Endereço do serviço"))
+    else:
+        fields.extend([("git_repo", "Endereço GitHub"), ("git_branch", "Branch"),
+                       ("publish_dir", "Pasta pública")])
+    for field, prompt in fields:
         if values[field] is None:
             if not sys.stdin.isatty():
                 raise Problem("Faltam opções. Consulte ./manage.sh add --help.")
             values[field] = input(prompt + " > ").strip()
+    for field in ("spa_mode", "strip_prefix"):
+        if values[field] is not None:
+            values[field] = values[field] == "true"
+    if proxy and interactive:
+        for field, prompt in (("strip_prefix", "Remover prefixo da rota"), ("enabled", "Ativar imediatamente")):
+            answer = input(prompt + " [S/n] > ").strip().lower()
+            if answer not in ("", "s", "sim", "n", "não", "nao"):
+                raise Problem("Responda sim ou não.")
+            values[field] = answer in ("", "s", "sim")
     return key, {k: v for k, v in values.items() if v is not None}
 
 
@@ -155,7 +184,8 @@ def main(action, args):
         p = routes.desired(old)
         if action == "plan":
             return deployment.plan(p, old)
-        print("Configuração válida.", p.name, "| origens ativas", len(p.enabled_sites))
+        print("Configuração válida.", p.name, "| origens ativas", len(p.enabled_sites),
+              "| proxies ativos", sum(route.enabled for route in p.proxies.values()))
         return
     if action == "doctor":
         return diagnostics.doctor(routes.installed(), key)
@@ -178,7 +208,11 @@ def main(action, args):
             site = diagnostics.select(p, key)[0]
             if not site.enabled:
                 raise Problem("A rota está desativada.")
-            services = ["sync"+site.suffix, "publish"+site.suffix]
+            if isinstance(site, routes.Proxy):
+                print("Registos do Nginx partilhados por todas as rotas.", flush=True)
+                services = ["web"]
+            else:
+                services = ["sync"+site.suffix, "publish"+site.suffix]
         return p.compose(None, "logs", "-f", "--tail", "100", *services, timeout=None)
 
     with lock():
@@ -190,7 +224,7 @@ def main(action, args):
         if action in ("setup", "apply") or edit or auth:
             p = routes.desired(old)
             if auth:
-                site = diagnostics.select(p, key or "main")[0]
+                site = diagnostics.select(p, key or "main", git_only=True)[0]
                 if action == "public-key":
                     return site.show_key()
                 site.prepare()
@@ -224,7 +258,8 @@ def main(action, args):
         elif action == "stop":
             p.compose(None, "stop")
         elif action in ("sync", "sync-all"):
-            sync(p, p.enabled_sites if action == "sync-all" else diagnostics.select(p, key or "main"))
+            sync(p, p.enabled_sites if action == "sync-all" else
+                 diagnostics.select(p, key or "main", git_only=True))
         elif action in ("_scheduled", "update", "check-updates", "rollback"):
             if action == "_scheduled":
                 if p.env["AUTO_UPDATE"] != "true" or not schedule.due(p) or not images.running(p):

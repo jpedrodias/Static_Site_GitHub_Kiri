@@ -1,13 +1,13 @@
 # Static_Site_GitHub_Kiri — guia de desenvolvimento
 
-O projeto publica sites estáticos já gerados a partir de um ou vários repositórios GitHub. Uma instalação num LXC Debian, com Kiri ou Docker Compose, serve um único domínio e porta. O Nginx distribui os pedidos por caminhos. O [README](README.md) explica a instalação e a [preparação do LXC](README_Proxmox_LXC_Debian_Kiri.md) cobre o anfitrião.
+O projeto publica sites estáticos já gerados a partir de um ou vários repositórios GitHub. Uma instalação num LXC Debian, com Kiri ou Docker Compose, serve um único domínio e porta. O Nginx distribui os pedidos por caminhos e também pode encaminhá-los para aplicações HTTP da rede local. O [README](README.md) explica a instalação e a [preparação do LXC](README_Proxmox_LXC_Debian_Kiri.md) cobre o anfitrião.
 
 **Este ficheiro é público e versionado.** Mantém-no na raiz do repositório da aplicação. Desenvolve numa branch dedicada e numa cópia isolada. Antes de editar, confirma `git status --short --branch`. Nunca uses a instalação de produção para testes. Conserva as configurações locais do administrador.
 
 ## Arquitetura e ficheiros
 
 - `manage.sh` chama `config/manager/manage.py` com Python 3.10+ em modo isolado. O gestor interpreta os comandos, verifica a conta e serializa as operações com um bloqueio em `.state/`.
-- `project.py` valida as 14 variáveis, resolve o motor e os identificadores de dados, gere UID/GID, chaves e testes de leitura Git. Cada objeto de origem tem intervalos, diretórios e permissões próprios. O projeto principal contém o conjunto de origens.
+- `project.py` valida as 14 variáveis, resolve o motor e os identificadores de dados, gere UID/GID, chaves e testes de leitura Git. Cada objeto de origem tem intervalos, diretórios e permissões próprios. O projeto principal separa `sites` (Git) de `proxies`. `routes` reúne ambos e `enabled_sites` só inclui Git.
 - `routes.py` lê o JSON opcional, aplica as heranças, altera a lista e distingue a configuração desejada da instalada. Reconhece o estado antigo sem `_format`. O formato 2 conserva os campos globais, o motor efetivo e `_routes`.
 - `render.py` expande o bloco por origem em `config/compose.yml.in` e as localizações em `config/nginx/nginx.conf.in`. Gera os ficheiros por origem em `.state/sources/<sid>/` e a configuração comum em `.state/nginx/nginx.conf`.
 - `deployment.py` calcula o plano, valida os candidatos, aplica serviços selecionados, recarrega o Nginx e tenta recuperar após falhas. `.state/transaction.json` identifica uma operação por concluir e `.state/previous.json` conserva os ficheiros anteriores. Não os publiques.
@@ -24,16 +24,19 @@ O projeto publica sites estáticos já gerados a partir de um ou vários reposit
 
 Sem `routes.json` há três serviços. `sync` e `publish` processam a origem principal `main` em `/`. O serviço `web` lê `repo/<sid>/web/` através de `/srv/site/`. Os identificadores antigos são preservados. A cópia Git fica em `repo/<sid>/git/`. O identificador depende do endereço, da branch e da pasta.
 
-Cada entrada adicional ativa cria `sync-<id>` e `publish-<id>`. O identificador de dados adicional também inclui o ID da rota. As cópias Git residem em `repo/sources/<sid>/git/`. As publicações ficam em `repo/published/<sid>/` e o Nginx lê a árvore de publicações em `/srv/routes/`. Os serviços de escrita de cada origem só montam a sua área. Mantém as credenciais e cópias Git fora das montagens web. O Nginx é o único serviço que publica uma porta.
+Cada entrada Git adicional ativa cria `sync-<id>` e `publish-<id>`. O identificador de dados adicional também inclui o ID da rota. As cópias Git residem em `repo/sources/<sid>/git/`. As publicações ficam em `repo/published/<sid>/` e o Nginx lê a árvore de publicações em `/srv/routes/`. Os serviços de escrita de cada origem só montam a sua área. Mantém as credenciais e cópias Git fora das montagens web. O Nginx é o único serviço que publica uma porta.
 
 ### Encaminhamento
 
-O prefixo mais específico termina em barra. `/about` redireciona com HTTP 308 para `/about/` e preserva os parâmetros. `/about-us/` é independente. `/projetos/robotica/` tem prioridade sobre `/projetos/`. As restrições de método, caminhos ocultos, extensões e ligações simbólicas mantêm-se em todas as origens. O Nginx aceita GET e HEAD, usa gzip, desativa ETag e conserva os cabeçalhos de segurança e revalidação.
+O prefixo mais específico termina em barra. `/about` redireciona com HTTP 308 para `/about/` e preserva os parâmetros. `/about-us/` é independente. `/projetos/robotica/` tem prioridade sobre `/projetos/`. Mantém os filtros de caminhos ocultos, extensões e segmentos ambíguos em todas as rotas. Nas rotas Git o Nginx só aceita GET e HEAD, restringe ligações simbólicas, usa gzip, desativa ETag e conserva os cabeçalhos de segurança e revalidação.
+
+Um proxy admite também POST, PUT, PATCH, DELETE e OPTIONS. Só acrescenta localizações ao Nginx. Nunca cria serviços, ficheiros por origem, volumes ou chaves. A aplicação externa gere o seu ciclo de vida, a autenticação e os dados. Ao encaminhar, substitui os cabeçalhos de confiança e ignora `X-Accel-Redirect`. O Nginx ajusta o `Path=/` dos cookies ao prefixo público.
 
 Uma SPA só recorre ao índice da sua origem. Não reescrevas o HTML automaticamente. Configura o caminho base do site para os recursos e rotas profundas. Conteúdo de repositórios privados também fica público. JavaScript, cookies, `localStorage` e service workers podem afetar outras rotas da mesma origem. Se os responsáveis não confiarem entre si, recomenda domínios ou subdomínios separados e cookies restritos ao anfitrião.
 
 | Situação | Comportamento |
 |---|---|
+| Proxy com destino indisponível | Em geral HTTP 502 ou 504 nessa rota. O pedido seguinte volta a tentar. |
 | Primeira publicação pendente | HTTP 503 nessa origem. |
 | Falha posterior de Git ou publicação | Mantém a última publicação válida. |
 | Rota desativada | HTTP 404. Subrotas ativas continuam a funcionar. |
@@ -63,9 +66,11 @@ O `.env` exige as 14 variáveis abaixo, uma por linha no formato `NOME=valor`, s
 | `AUTO_ROLLBACK` | `true` | Pede a reposição das imagens anteriores se a aplicação de uma atualização falhar. |
 | `ENGINE` | `auto` | Prefere `kiri` quando disponível e usa `docker` como alternativa. Aceita a escolha explícita de um dos dois. |
 
-O ficheiro [routes.example.json](routes.example.json) é fictício. O ficheiro local `routes.json` contém uma lista `routes`. São obrigatórios `id`, `path`, `git_repo`, `git_branch` e `publish_dir`. O ID é único, segue o formato de `PROJECT_NAME` e reserva `main`. Cada caminho tem barra inicial e segmentos ASCII com letras, números, hífen ou sublinhado. A normalização acrescenta a barra final antes de validar duplicados. Rejeita opções desconhecidas, tipos errados, propriedades repetidas e caminhos perigosos, incluindo nas entradas desativadas.
+O ficheiro [routes.example.json](routes.example.json) é fictício. O ficheiro local `routes.json` contém uma lista `routes`. Cada entrada exige `id` e `path`. O `type` por omissão é `git` e exige `git_repo`, `git_branch` e `publish_dir`. O ID é único, segue o formato de `PROJECT_NAME` e reserva `main`. Cada caminho tem barra inicial e segmentos ASCII com letras, números, hífen ou sublinhado. A normalização acrescenta a barra final antes de validar duplicados. Rejeita opções desconhecidas, tipos errados, propriedades repetidas e caminhos perigosos, incluindo nas entradas desativadas.
 
-`enabled` começa em `true`. `sync_interval` e `spa_mode` herdam os valores do `.env`. A retenção `keep_previous` varia de 1 a 30 versões anteriores, além da ativa. O objeto opcional `defaults` aceita `keep_previous` e define o valor geral, incluindo para a raiz. Cada rota adicional pode substituí-lo. O valor inicial é 1. Se desaparecer o ficheiro de uma instalação com rotas adicionais, a aplicação recusa a mudança. Usa explicitamente `{"routes": []}` para retirar todas.
+Uma entrada `type: "proxy"` exige `upstream` em `http://IPv4:porta`, com IPv4 privado RFC 1918 e porta explícita. Só admite uma barra opcional depois da porta. `strip_prefix` começa em `true`, retira o prefixo público e envia `X-Forwarded-Prefix`. Com `false` mantém o caminho e omite o cabeçalho. Recusa a mistura de parâmetros de Git e proxy.
+
+`enabled` começa em `true` para os dois tipos. Nas rotas Git, `sync_interval` e `spa_mode` herdam os valores do `.env`. A retenção `keep_previous` varia de 1 a 30 versões anteriores, além da ativa. O objeto opcional `defaults` aceita `keep_previous` e define o valor geral, incluindo para a raiz. Cada rota Git adicional pode substituí-lo. O valor inicial é 1. Se desaparecer o ficheiro de uma instalação com rotas adicionais, a aplicação recusa a mudança. Usa explicitamente `{"routes": []}` para retirar todas.
 
 ### Sincronização, publicação e recuperação
 
@@ -75,7 +80,7 @@ A revisão recebida é o destino de `git/work/current`. O publicador percorre os
 
 A configuração desejada vem do `.env` e de `routes.json`. Usa `validate` e `plan` antes de `apply`. A gestão de chaves consulta os ficheiros desejados. `start`, `restart`, `status`, as atualizações e os restantes comandos operacionais usam a instalação guardada. A primeira migração pode recriar os três serviços. A alteração de projeto ou motor efetivo continua a exigir `uninstall` prévio. Nunca substituas o Compose gerado pelo aviso de distribuição durante a migração.
 
-A validação dos candidatos usa `compose config --quiet` e `nginx -t`. A troca de origem numa rota funcional aguarda uma publicação válida antes da mudança de encaminhamento. O gestor tenta repor os ficheiros e os serviços anteriores se a aplicação falhar. Após interrupção abrupta, o próximo comando com bloqueio verifica o registo pendente. Conserva cópias separadas das configurações, credenciais, dados e estado para recuperação manual.
+A validação dos candidatos usa `compose config --quiet` e `nginx -t`. A troca de uma rota funcional por uma nova origem Git aguarda uma publicação válida antes da mudança de encaminhamento. Para os proxies, a aplicação e as atualizações verificam o HTTP 308 ou 404 sem barra final no Nginx. A disponibilidade do destino é consultada separadamente por `routes`, `status` e `doctor`. Não exijas `index.html` nem processos de sincronização para um proxy. O gestor tenta repor os ficheiros e os serviços anteriores se a aplicação falhar. Após interrupção abrupta, o próximo comando com bloqueio verifica o registo pendente. Conserva cópias separadas das configurações, credenciais, dados e estado para recuperação manual.
 
 ## Acesso, isolamento e recuperação
 
@@ -103,7 +108,7 @@ Consulta `.state/updates.log` com cron ou o diário da unidade `static-web-<PROJ
 | `web` | `nginx:1.30-trixie` | `patch` mantém a etiqueta. `minor` e `stable` consultam a série estável de Trixie no catálogo oficial. Só `stable` permite mudar de versão principal. |
 
 1. O gestor descarrega e inspeciona cada imagem, compara o identificador e cria uma etiqueta local por projeto. O Compose usa essas referências sem compilar nem descarregar imagens por iniciativa própria. Uma consulta pode falhar enquanto outras imagens são atualizadas.
-2. Se houver alterações, `update` e a tarefa agendada comparam o estado anterior e posterior de todas as rotas. Quando nenhuma responde, adiam a atualização. Exigem duas verificações consecutivas dos serviços anteriormente ativos e das rotas antes funcionais, com índice válido e marcas recentes dos serviços alterados quando aplicável. Uma rota previamente indisponível não desencadeia só por si um rollback. Pode haver uma breve interrupção.
+2. Se houver alterações, `update` e a tarefa agendada comparam o estado anterior e posterior de todas as rotas. Quando nenhuma origem Git responde, adiam a atualização. Exigem duas verificações consecutivas dos serviços anteriormente ativos e das origens Git antes funcionais, com índice válido e marcas recentes dos serviços alterados quando aplicável. Uma rota previamente indisponível não desencadeia só por si um rollback. Pode haver uma breve interrupção.
 3. Após uma atualização, o gestor mantém os conjuntos `current` e `previous` em `.state/images.json`. Com `AUTO_ROLLBACK=true`, tenta restaurar as imagens anteriores se a substituição ou a verificação falhar, incluindo no `update` manual. A limpeza de etiquetas antigas limita-se ao projeto.
 
 **Para recuperar imagens**, usa `rollback` com o serviço ativo e um conjunto anterior disponível. **Para recuperar conteúdo**, reverte o commit problemático na branch do site e pede uma sincronização. O primeiro procedimento deixa o histórico Git e o `.env` intactos.
@@ -117,8 +122,8 @@ Consulta `.state/updates.log` com cron ou o diário da unidade `static-web-<PROJ
 | `plan` | Prever serviços a criar, alterar e retirar, sem escrever ficheiros. |
 | `setup` | Instalar ou reaplicar a configuração e verificar o arranque. |
 | `apply` | Aplicar as alterações necessárias, com validação e recuperação. |
-| `routes` | Listar os caminhos, repositórios, branches, intervalos, estados, datas e revisões. |
-| `add ID` | Adicionar e aplicar. Consulta `add --help` para uso sem interação. |
+| `routes` | Listar caminhos, tipos, origens, estados e respostas HTTP. Para Git inclui a branch, o intervalo, a data e a revisão. |
+| `add ID` | Adicionar e aplicar. Para um proxy usa `--type proxy --path /loja/ --upstream http://192.168.1.20:5000`. Consulta `add --help` para uso sem interação. |
 | `enable ID`, `disable ID` | Ativar ou desativar uma rota adicional sem perder a entrada. |
 | `remove ID` | Retirar a entrada e libertar o caminho, preservando dados e credenciais. |
 | `generate-key [ID]` | Criar ou reutilizar a chave cifrada e mostrar a parte pública. |
@@ -130,9 +135,9 @@ Consulta `.state/updates.log` com cron ou o diário da unidade `static-web-<PROJ
 | `doctor [ID]` | Diagnosticar configuração, motor, Nginx, agendamento, permissões, espaço, Git, publicação e HTTP. Contacta as origens ativas e termina com erro se houver problemas. |
 | `storage [ID]` | Mostrar o espaço ocupado por Git e pelas publicações. |
 | `check-nginx` | Mostrar a versão instalada no contentor ativo. |
-| `logs [ID]` | Seguir os registos desde as últimas 100 linhas por serviço. Com ID acompanha o par da origem. Usa Ctrl+C para terminar. |
+| `logs [ID]` | Seguir os registos desde as últimas 100 linhas por serviço. Com ID Git acompanha o par da origem. Com ID de proxy acompanha o Nginx partilhado. Usa Ctrl+C para terminar. |
 | `sync [ID]` | Pedir uma sincronização imediata, sem esperar pela publicação. |
-| `sync-all` | Pedir a sincronização de todas as origens ativas. |
+| `sync-all` | Pedir a sincronização de todas as origens Git ativas. |
 | `check-updates` | Descarregar e comparar as imagens sem substituir os contentores. |
 | `update` | Atualizar as imagens do projeto. |
 | `rollback` | Repor o conjunto anterior de imagens. |
@@ -141,7 +146,7 @@ Consulta `.state/updates.log` com cron ou o diário da unidade `static-web-<PROJ
 | `rollback-upgrade` | Repor a aplicação anterior se os ficheiros geridos e a configuração continuarem compatíveis com a cópia. |
 | `uninstall` | Retirar agendamento, contentores e registos de instalação e imagens. Conserva configurações locais, dados, credenciais e imagens. |
 
-Sem ID, os comandos SSH e `sync` usam `main`. As consultas sem ID abrangem a instalação. `_scheduled` é reservado ao agendador. A gestão das chaves usa os ficheiros desejados. As operações de serviço usam o estado instalado.
+Os comandos SSH, `sync` e `storage` só aceitam IDs Git. Sem ID, os comandos SSH e `sync` usam `main`. As consultas sem ID abrangem a instalação. `_scheduled` é reservado ao agendador. A gestão das chaves usa os ficheiros desejados. As operações de serviço usam o estado instalado.
 
 ## Testes e regras de desenvolvimento
 
@@ -165,7 +170,7 @@ A distribuição é criada a partir de uma pasta de desenvolvimento com o Compos
 - `test_service.py` cobre publicação, filtros, retenção, versões e rollback simulado. `test_routes.py` cobre validação, isolamento, herança e a geração de Compose com 1, 5, 10 e 20 origens.
 - `test_deployment.py` cobre migração, alterações incrementais, falhas prévias, recuperação e imagens. `test_diagnostics.py` verifica as marcas e a contagem em disco.
 - `test_upgrade.py` valida as origens e os ZIP, a comparação sem instalação, a migração com gestor externo e a recuperação da aplicação. Usa HTTP local e executáveis de teste para os dois motores.
-- `test_integration.py` usa Nginx local numa porta efémera. `test_engine.py` cria projetos descartáveis para testar os serviços reais, sincronização, falhas, recuperação, reinícios e troca de imagens.
+- `test_integration.py` usa Nginx e uma aplicação HTTP em portas efémeras de loopback para testar também prefixos, métodos, cabeçalhos, isolamento, falhas e recuperação do proxy. `test_engine.py` cria projetos descartáveis para testar os serviços reais, sincronização, falhas, recuperação, reinícios e troca de imagens.
 - Atualiza os modelos, testes e guias em português europeu quando mudares a configuração. Preserva as 14 variáveis atuais, os comandos sem argumentos adicionais, os nomes dos serviços principais, os dados instalados, as chaves e a compatibilidade Kiri/Docker.
 - Em alterações de segurança, confirma que cada volume e segredo está limitado ao serviço necessário e que o Nginx não consegue expor ficheiros privados. Testa uma sequência válida, inválida e novamente válida.
 - Revê `git diff` e `git status --short`. Mantém `.env`, `routes.json`, `.state/`, `secrets/`, `repo/` e os ficheiros gerados fora da distribuição e do Git. Inclui os novos ficheiros públicos na lista do empacotador. Regista os testes executados e os limites de validação.

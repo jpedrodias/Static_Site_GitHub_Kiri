@@ -34,7 +34,10 @@ def source(name):
         raise ValueError("O .env_example deve usar a origem fictícia.")
     if name == "routes.example.json":
         for row in json.loads(content)["routes"]:
-            if not row["git_repo"].startswith(("git@github.com:utilizador/", "https://github.com/utilizador/")):
+            if row.get("type") == "proxy":
+                if row.get("enabled") is not False or row.get("upstream") != "http://192.168.1.20:5000":
+                    raise ValueError("O proxy de exemplo deve ser fictício e estar desativado.")
+            elif not row["git_repo"].startswith(("git@github.com:utilizador/", "https://github.com/utilizador/")):
                 raise ValueError("Use apenas repositórios fictícios no exemplo.")
     return content
 

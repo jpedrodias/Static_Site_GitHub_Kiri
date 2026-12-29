@@ -1,4 +1,5 @@
 """Leitura do estado instalado. Nunca devolver linhas de erro brutas do Git."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
 import os
@@ -6,6 +7,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess as sp
+import time
 from zoneinfo import ZoneInfo
 
 import images
@@ -15,12 +17,15 @@ import routes
 import schedule
 
 
-def select(p, key=None):
+def select(p, key=None, *, git_only=False):
+    entries = p.sites if git_only else p.routes
     if key is not None:
-        if key not in p.sites:
+        if git_only and key in p.proxies:
+            raise Problem("Este comando só se aplica a origens Git.")
+        if key not in entries:
             raise Problem("Identificador de rota desconhecido.")
-        return [p.sites[key]]
-    return list(p.sites.values())
+        return [entries[key]]
+    return list(entries.values())
 
 
 def revision(link, prefix=""):
@@ -45,6 +50,19 @@ def message(path):
 
 
 def row(site, code, running):
+    if isinstance(site, routes.Proxy):
+        if not site.enabled:
+            state = "desativada"
+        elif "web" not in running:
+            state = "parada"
+        elif not code or code >= 500:
+            state = "indisponível"
+        elif 200 <= code < 400 or code in (401, 403):
+            state = "ativa"
+        else:
+            state = "degradada"
+        return dict(type="proxy", id=site.key, path=site.path, enabled=site.enabled,
+                    upstream=site.upstream, strip_prefix=site.strip_prefix, state=state, http=code)
     tz = ZoneInfo(site.env["TZ"])
 
     def date(ns):
@@ -74,7 +92,7 @@ def row(site, code, running):
         state = "degradada"
     else:
         state = "ativa"
-    return dict(id=site.key, path=site.path, git_repo=site.repo, git_branch=site.env["GIT_BRANCH"],
+    return dict(type="git", id=site.key, path=site.path, git_repo=site.repo, git_branch=site.env["GIT_BRANCH"],
                 publish_dir=site.env["PUBLISH_DIR"], sync_interval=site.interval,
                 spa_mode=site.spa, enabled=site.enabled, keep_previous=site.keep, state=state,
                 last_sync=date(success), received=received, published=published, http=code,
@@ -89,15 +107,22 @@ def table(headers, rows):
         print("  ".join(v.ljust(w) for v, w in zip(values, widths)).rstrip())
 
 
+def inspect_route(p, site, running):
+    start = time.monotonic()
+    code = images.http_status(p, site.path, check_body=not isinstance(site, routes.Proxy))
+    elapsed = round((time.monotonic() - start) * 1000)
+    result = row(site, code, running)
+    if isinstance(site, routes.Proxy):
+        result["response_ms"] = elapsed if code else None
+    return result
+
+
 def display(p, key=None, *, as_json=False, compact=False):
     sites = select(p, key)
     data = images.get_state(p)["current"]
     running = images.running(p)
-    codes = images.probes(p) if not key else {}
-    for site in sites:
-        if site.key not in codes:
-            codes[site.key] = images.http_status(p, site.path)
-    rows = [row(s, codes.get(s.key), running) for s in sites]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        rows = list(pool.map(lambda s: inspect_route(p, s, running), sites))
     if as_json:
         print(json.dumps(dict(project=p.unit, engine=p.engine, images=data,
                               running=sorted(running), scheduler=schedule.installed(),
@@ -107,15 +132,23 @@ def display(p, key=None, *, as_json=False, compact=False):
         print(f"Projeto {p.unit} | {p.engine} | {p.env['BIND_IP']}:{p.env['HTTP_PORT']}")
         for role, im in data.items():
             print(f"  {role} {im['tag']} ({im['id'][:12]})")
-        services = ["web", "sync"+sites[0].suffix, "publish"+sites[0].suffix] if key else []
+        services = ["web"] if key else []
+        if key and key in p.sites:
+            services += ["sync"+sites[0].suffix, "publish"+sites[0].suffix]
         if not key or sites[0].enabled:
             p.compose(data, "ps", "-a", *services, check=False)
-    table(["ID", "Rota", "Repositório", "Branch", "Estado", "Intervalo", "Última sincronização",
+    table(["ID", "Rota", "Tipo", "Origem", "Branch", "Estado", "Intervalo", "Última sincronização",
            "Publicado", "HTTP"],
-          [[r["id"], r["path"], r["git_repo"], r["git_branch"], r["state"], r["sync_interval"],
-            r["last_sync"], (r["published"] or "—")[:12], r["http"]] for r in rows])
+          [[r["id"], r["path"], r["type"], r.get("git_repo") or r.get("upstream"), r.get("git_branch"),
+            r["state"], r.get("sync_interval"), r.get("last_sync"), (r.get("published") or "—")[:12],
+            r["http"]] for r in rows])
     if not compact:
         for site, r in zip(sites, rows):
+            if isinstance(site, routes.Proxy):
+                timing = f'{r["response_ms"]} ms' if r["response_ms"] is not None else "sem resposta"
+                print(site.key, "|", "remover prefixo" if site.strip_prefix else "manter prefixo",
+                      "| HTTP", timing)
+                continue
             print(site.key, "| pasta", r["publish_dir"], "| dados", site.data, "| publicação", site.web)
             print("  Recebida", r["received"] or "—", "| publicada", r["published"] or "—")
             print("  Publicador", r["publisher"] or "—")
@@ -139,7 +172,7 @@ def usage(path):
 
 def storage(p, key=None):
     rows = []
-    for site in select(p, key):
+    for site in select(p, key, git_only=True):
         git, web = usage(site.git), usage(site.web)
         rows.append([site.key, git, web, git+web, site.keep])
     table(["ID", "Git (bytes)", "Web (bytes)", "Total (bytes)", "Retenção anterior"], rows)
@@ -181,6 +214,12 @@ def doctor(p, key=None):
         check("agendamento", lambda: schedule.healthy(p))
     for site in sites:
         if not site.enabled:
+            continue
+        if isinstance(site, routes.Proxy):
+            check(site.key+" contentor web", lambda: "web" in live)
+            status = inspect_route(p, site, live)
+            check(f'{site.key} proxy HTTP {status["http"] or "sem resposta"}',
+                  lambda: status["state"] == "ativa")
             continue
         def services():
             return {"web", "sync"+site.suffix, "publish"+site.suffix} <= live

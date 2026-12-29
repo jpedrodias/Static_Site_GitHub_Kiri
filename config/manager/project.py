@@ -175,10 +175,15 @@ class Project:
         self.uid,self.gid = os.geteuid(),os.getegid()
 
         self.sites = {key: self}
+        self.proxies = {}
         self.document = {"routes": []}
         if document is not None:
             from routes import configure
             configure(self, document)
+
+    @property
+    def routes(self):
+        return self.sites | self.proxies
 
     @property
     def enabled_sites(self):

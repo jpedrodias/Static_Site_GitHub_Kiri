@@ -30,7 +30,7 @@ No cenário deste projeto, a máquina do Cloudflare Tunnel precisa de alcançar 
 
 ### Dimensionar uma instalação com várias rotas
 
-O Nginx usa uma única porta TCP, mesmo com várias origens. No Cloudflare Tunnel basta encaminhar o domínio para a porta do LXC. Cada origem ativa acrescenta dois contentores ao Nginx comum. Com 1, 5, 10 e 20 origens são 3, 11, 21 e 41 contentores. Verifica a capacidade do armazenamento, os limites de memória e o número de processos permitidos no LXC.
+O Nginx usa uma única porta TCP, mesmo com várias origens. No Cloudflare Tunnel basta encaminhar o domínio para a porta do LXC. Cada origem Git ativa acrescenta dois contentores ao Nginx comum. Uma [rota de proxy](README.md#proxy) reutiliza esse Nginx. Com 1, 5, 10 e 20 origens são 3, 11, 21 e 41 contentores. Verifica a capacidade do armazenamento, os limites de memória e o número de processos permitidos no LXC.
 
 Num ensaio com 20 origens pequenas em Debian/WSL, os 41 contentores somaram cerca de 322 MiB em repouso. Reserva margem para o motor, o Debian, os downloads e a cópia simultânea dos sites. Os [resultados e limites do ensaio](README.md#rotas) servem de referência inicial. Confirma os valores reais com `kiri stats --no-stream`, `df -h` e `./manage.sh storage`. Antes de reduzir recursos, observa um ciclo de publicação e atualização das imagens.
 
@@ -240,7 +240,9 @@ nano routes.json
 ./manage.sh doctor
 ```
 
-Autoriza uma Deploy Key de leitura para cada repositório privado. Testa cada rota no LXC e na máquina do túnel, incluindo um ficheiro CSS ou JavaScript. Depois de um reinício planeado, confirma o acesso antes de iniciares sessão, a execução de cada par de serviços, o estado das rotas e o agendamento. Os contentores têm `restart: unless-stopped`. Uma rota sem publicação válida devolve HTTP 503 sem bloquear os restantes sites.
+Autoriza uma Deploy Key de leitura para cada repositório privado. Testa cada rota no LXC e na máquina do túnel, incluindo um ficheiro CSS ou JavaScript. Depois de um reinício planeado, confirma o acesso antes de iniciares sessão, a execução de cada par de serviços, o estado das rotas e o agendamento. Os contentores têm `restart: unless-stopped`. Uma origem Git sem publicação válida devolve HTTP 503 sem bloquear os restantes sites.
+
+Se usares um proxy, permite a ligação TCP de `web` ao IPv4 privado e à porta HTTP da aplicação. No próprio LXC, usa o endereço de uma interface acessível ao contentor. O endereço `127.0.0.1` dentro do contentor pertence ao próprio Nginx. Restringe a porta da aplicação na firewall e testa `./manage.sh doctor loja` e o acesso pelo domínio público. A aplicação e a base de dados precisam de arranque e manutenção próprios.
 
 O exemplo de configuração agenda as imagens às **03h00** em `Europe/Lisbon`. O procedimento opcional da secção seguinte usa as **04h00** para os pacotes do Debian. Mantém uma margem entre as tarefas e confirma os horários reais da instalação. O Git-sync consulta cada origem segundo o intervalo dessa rota.
 

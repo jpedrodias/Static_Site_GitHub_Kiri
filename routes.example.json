@@ -37,6 +37,14 @@
       "git_repo": "git@github.com:utilizador/robotica.git",
       "git_branch": "main",
       "publish_dir": "./"
+    },
+    {
+      "id": "loja",
+      "type": "proxy",
+      "enabled": false,
+      "path": "/loja/",
+      "upstream": "http://192.168.1.20:5000",
+      "strip_prefix": true
     }
   ]
 }

@@ -171,6 +171,16 @@ class Engine(unittest.TestCase):
         self.wait_for("about", lambda s: s["state"] == "ativa")
         self.manage("remove", "about")
         self.assertEqual(len(json.loads(self.manage("status", "--json").stdout)["routes"]), 1)
+        # A rota ativa é verificada pelo 308 local. Nunca consultar uma máquina da rede.
+        ids = set(self.command(ENGINE, "compose", "ps", "-q").stdout.split())
+        self.manage("add", "loja", "--type", "proxy", "--path", "/loja/",
+                    "--upstream", "http://192.168.1.20:5000", "--disabled")
+        self.wait_for("loja", lambda s: s["type"] == "proxy" and s["http"] == 404)
+        self.manage("enable", "loja")
+        self.manage("disable", "loja")
+        self.wait_for("loja", lambda s: s["state"] == "desativada" and s["http"] == 404)
+        self.manage("remove", "loja")
+        self.assertEqual(ids, set(self.command(ENGINE, "compose", "ps", "-q").stdout.split()))
         self.manage("stop")
         self.manage("start")
         self.wait_for("main", lambda s: s["state"] == "ativa")

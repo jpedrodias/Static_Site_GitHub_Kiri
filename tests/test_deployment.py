@@ -67,6 +67,36 @@ class Deployment(unittest.TestCase):
         disabled = project.Project(env(), routes.change(example(), "disable", "about"))
         self.assertEqual(deployment.changes(disabled, self.old)[2], {"sync-about", "publish-about"})
 
+    def test_proxy_changes(self):
+        on = project.Project(env(), routes.change(example(), "enable", "loja"))
+        self.assertEqual(deployment.changes(on, self.old), (set(), set(), set(), True))
+        render.NGINX.write_text(render.nginx_text(on))
+        for field, value in (("upstream", "http://10.1.2.3:8000"), ("strip_prefix", False),
+                             ("path", "/vendas/"), ("enabled", False)):
+            doc = routes.change(example(), "enable", "loja")
+            doc["routes"][-1][field] = value
+            new = project.Project(env(), doc)
+            self.assertEqual(deployment.changes(new, on), (set(), set(), set(), True))
+        doc = routes.change(example(), "remove", "loja")
+        doc["routes"][0] = dict(id="about", type="proxy", upstream="http://10.0.0.1:80", path="/about/")
+        switched = project.Project(env(), doc)
+        pair = {"sync-about", "publish-about"}
+        self.assertEqual(deployment.changes(switched, on), (set(), set(), pair, True))
+        self.assertEqual(deployment.changes(on, switched)[:3], (pair, set(), set()))
+
+    def test_proxy_checks_are_local(self):
+        for enabled, code in ((True, 308), (False, 404)):
+            p = project.Project(env(), routes.change(example(), "enable" if enabled else "disable", "loja"))
+            with patch.object(images, "running", return_value=p.services), \
+                    patch.object(images, "probes", return_value={"main": 200}), \
+                    patch.object(images, "http_status", return_value=code) as http:
+                deployment.verify(p, {"main"}, p.services, None, seconds=0)
+                paths = [call.args[1] for call in http.call_args_list]
+                self.assertEqual(paths, ["/loja"] if enabled else ["/loja", "/loja/"])
+                http.return_value = 200
+                with self.assertRaises(project.Problem):
+                    deployment.verify(p, {"main"}, p.services, None, seconds=0)
+
     def test_recover_after_interruption(self):
         old_text = render.COMPOSE.read_text()
         new = project.Project(env(), routes.change(example(), "disable", "about"))
@@ -128,6 +158,7 @@ class Deployment(unittest.TestCase):
     def test_previous_failures(self):
         before = {"running": self.old.services, "http": {"main", "docs"}, "sync": set()}
         with patch.object(images, "running", return_value=self.old.services), \
+                patch.object(images, "http_status", return_value=404), \
                 patch.object(images.time, "sleep"), \
                 patch.object(images, "probes", return_value={"main": 200, "docs": 200, "about": 503}):
             self.assertTrue(images.ready(self.old, refs(), before=before))

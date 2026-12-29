@@ -53,16 +53,21 @@ def plan(p, old):
     print("Projeto", p.unit, "|", p.engine)
     if old and old.legacy:
         print("Migrar a instalação de origem única, preservando dados e chaves.")
-    for site in sorted(p.sites.values(), key=lambda s: s.path):
-        prev = old.sites.get(site.key) if old else None
-        print(site.key, site.path, site.repo, site.env["GIT_BRANCH"], site.env["PUBLISH_DIR"],
-              site.interval, "SPA" if site.spa else "estático",
-              "anteriores", site.keep, "ativa" if site.enabled else "desativada")
+    previous = old.routes if old else {}
+    for site in sorted(p.routes.values(), key=lambda s: s.path):
+        prev = previous.get(site.key)
+        state = "ativa" if site.enabled else "desativada"
+        if isinstance(site, routes.Proxy):
+            print(site.key, site.path, "proxy", site.upstream,
+                  "remover prefixo" if site.strip_prefix else "manter prefixo", state)
+        else:
+            print(site.key, site.path, site.repo, site.env["GIT_BRANCH"], site.env["PUBLISH_DIR"],
+                  site.interval, "SPA" if site.spa else "estático", "anteriores", site.keep, state)
         if prev and prev.path != site.path:
             print("  Libertar", prev.path)
     if old:
-        for key in old.sites.keys() - p.sites.keys():
-            print("Remover rota", key, old.sites[key].path, "e libertar o caminho.")
+        for key in sorted(previous.keys() - p.routes.keys()):
+            print("Remover rota", key, previous[key].path, "e libertar o caminho.")
         for key in sorted(p.env):
             if p.env[key] != old.env[key] and key != "ENGINE":
                 print("Alterar", key, old.env[key], "→", p.env[key])
@@ -188,6 +193,7 @@ def verify(p, required, services, file, seconds=60):
         if (all(codes.get(key) == 200 for key in required)
                 and all(code in (200, 503) for code in codes.values())
                 and all(images.http_status(p, s.path) == 404 for s in p.sites.values() if not s.enabled)
+                and images.proxies_ready(p)
                 and services <= images.running(p, file)):
             return codes
         if time.monotonic() >= deadline:
@@ -201,6 +207,9 @@ def install(p, old, *, setup=False, editing=False):
     render.prepare(p)
     previous = images.probes(old) if old else {}
     healthy_paths = {old.sites[k].path for k, code in previous.items() if code == 200}
+    if old:
+        # Também preparar o novo índice antes de trocar um proxy ativo por Git.
+        healthy_paths.update(route.path for route in old.proxies.values() if route.enabled)
     replacements = []
     for site in p.enabled_sites:
         prev = old.sites.get(site.key) if old else None

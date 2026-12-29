@@ -30,7 +30,6 @@ http {
         add_header Cache-Control "no-cache" always;
         add_header X-Content-Type-Options nosniff always;
         add_header Referrer-Policy strict-origin-when-cross-origin always;
-        if ($request_method !~ ^(GET|HEAD)$) { return 405; }
         location ~ (^|/)\. { return 404; }
         location ~* \.(key|pem|p12|pfx|kdbx|sql|bak|env|cred|conf|orig|swp|log)(/|$) { return 404; }
         # Rejeitar segmentos ambíguos antes de a URI normalizada mudar de rota.

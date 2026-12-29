@@ -99,7 +99,8 @@ elif args[0] not in ('compose','info','run'):
 
 class Http(BaseHTTPRequestHandler):
     def do_GET(self):
-        self.send_response(404 if self.path == "/off/" else 200)
+        codes = {"/off/": 404, "/loja": 308, "/loja/": 502}
+        self.send_response(codes.get(self.path, 200))
         self.end_headers()
         self.wfile.write(self.path.encode())
 
@@ -184,6 +185,27 @@ class Upgrade(unittest.TestCase):
         self.assertEqual(self.previous, self.script.read_bytes())
         self.assertIn("SHA-256", self.run_cli("upgrade", "--zip", self.pkg, "--sha256", "0"*64, ok=False))
         self.assertFalse(marker.exists())
+
+    def test_proxy_unavailable_during_upgrade(self):
+        self.run_cli("add", "loja", "--path", "/loja/", "--type", "proxy",
+                     "--upstream", "http://192.168.1.20:5000")
+        self.assertIn("proxy", self.run_cli("routes"))
+        self.assertIn("proxy", self.run_cli("plan"))
+        data = json.loads(self.run_cli("status", "loja", "--json"))["routes"][0]
+        self.assertEqual((data["type"], data["state"], data["http"]), ("proxy", "indisponível", 502))
+        self.assertIn("proxy HTTP 502", self.run_cli("doctor", "loja", ok=False))
+        for command in ("sync", "public-key", "test-auth", "storage"):
+            self.assertIn("só se aplica a origens Git", self.run_cli(command, "loja", ok=False))
+        self.run_cli("logs", "loja")
+        self.run_cli("sync-all")
+        calls = (self.root/"calls").read_text()
+        self.assertIn("logs -f --tail 100 web", calls)
+        self.assertNotIn("sync-loja", calls)
+        self.assertNotIn("publish-loja", calls)
+        self.assertIn("Aplicação atualizada", self.run_cli("upgrade", "--zip", self.pkg))
+        self.run_cli("rollback-upgrade")
+        self.run_cli("remove", "loja")
+        self.assertNotIn("loja", self.run_cli("routes"))
 
     def test_upgrade_rollback(self):
         before = self.protected()

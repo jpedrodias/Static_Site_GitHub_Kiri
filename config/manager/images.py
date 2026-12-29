@@ -74,14 +74,14 @@ def apply(p, images):
     install_images(p, images)
 
 
-def http_status(p, path="/", index=None):
+def http_status(p, path="/", index=None, *, check_body=True):
     host = p.env["BIND_IP"]
     conn = http.client.HTTPConnection("127.0.0.1" if host=="0.0.0.0" else host,
                                       int(p.env["HTTP_PORT"]), timeout=3)
     try:
         conn.request("GET", path)
         response = conn.getresponse()
-        if response.status == 200:
+        if response.status == 200 and check_body:
             sample = response.read(4096)
             if not sample:
                 return 0
@@ -98,6 +98,17 @@ def http_status(p, path="/", index=None):
 
 def http_ok(p):
     return http_status(p) == 200
+
+
+def proxies_ready(p):
+    # O redirecionamento sem barra e o bloqueio são locais ao Nginx.
+    # Não condicionar a gestão do projeto à disponibilidade de outra aplicação.
+    for route in p.proxies.values():
+        if http_status(p, route.path[:-1]) != (308 if route.enabled else 404):
+            return False
+        if not route.enabled and http_status(p, route.path) != 404:
+            return False
+    return True
 
 
 def probes(p, *, compare=False):
@@ -146,7 +157,7 @@ def ready(p, images, changed=(), since=0, seconds=75, before=None):
                 good &= stamp(site.web / ".status") >= since
             if "sync" in changed and (before is None or site.key in before["sync"]):
                 good &= last_ok(site) >= since
-        if good and required <= running(p):
+        if good and required <= running(p) and proxies_ready(p):
             passes += 1
             if passes >= 2:
                 return True
@@ -164,7 +175,7 @@ def deploy(p,data,target,automatic):
         return
     before = baseline(p)
     if not before["http"] and automatic:
-        raise Problem("Nenhuma rota disponível. Atualização adiada.")
+        raise Problem("Nenhuma origem Git disponível. Atualização adiada.")
     start = time.time_ns()
     try:
         apply(p,target)

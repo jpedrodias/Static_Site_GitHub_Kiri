@@ -4,11 +4,25 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from test_routes import env, project
+from test_routes import env, example, project, routes
 import diagnostics
 
 
 class Diagnostic(unittest.TestCase):
+    def test_proxy_status(self):
+        p = project.Project(env(), routes.change(example(), "enable", "loja"))
+        route = diagnostics.select(p, "loja")[0]
+        for code, state in ((200, "ativa"), (204, "ativa"), (302, "ativa"), (401, "ativa"),
+                            (403, "ativa"), (404, "degradada"), (0, "indisponível"),
+                            (502, "indisponível"), (504, "indisponível")):
+            data = diagnostics.row(route, code, {"web"})
+            self.assertEqual((data["type"], data["state"]), ("proxy", state))
+            self.assertNotIn("git_repo", data)
+        self.assertEqual(diagnostics.row(route, 0, set())["state"], "parada")
+        self.assertEqual(diagnostics.select(p, git_only=True), list(p.sites.values()))
+        with self.assertRaises(project.Problem):
+            diagnostics.select(p, "loja", git_only=True)
+
     def test_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

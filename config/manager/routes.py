@@ -1,5 +1,7 @@
 """Configuração desejada. A leitura e o planeamento não alteram a instalação."""
 from copy import deepcopy
+from dataclasses import dataclass
+import ipaddress
 import json
 import os
 import re
@@ -9,8 +11,32 @@ from project import ROOT, STATE, Project, Problem, read_env, validate_env
 
 FILE = ROOT / "routes.json"
 SAVED = STATE / "settings.json"
-REQUIRED = {"id", "path", "git_repo", "git_branch", "publish_dir"}
-OPTIONAL = {"enabled", "sync_interval", "spa_mode", "keep_previous"}
+GIT_FIELDS = {"git_repo", "git_branch", "publish_dir"}
+LAN = tuple(map(ipaddress.IPv4Network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")))
+
+
+@dataclass(frozen=True)
+class Proxy:
+    key: str
+    path: str
+    enabled: bool
+    upstream: str
+    strip_prefix: bool
+
+
+def upstream(value):
+    # O Nginx valida a configuração sem rede. Usar um destino literal, sem DNS
+    # nem variáveis, para que o cliente nunca possa escolher o servidor.
+    match = re.fullmatch(r"http://([0-9.]{7,15}):([1-9][0-9]{0,4})/?", value)
+    if match and int(match[2]) <= 65535:
+        try:
+            address = ipaddress.IPv4Address(match[1])
+        except ValueError:
+            pass
+        else:
+            if any(address in network for network in LAN):
+                return f"http://{address}:{match[2]}"
+    raise Problem("Use upstream no formato http://IPv4:porta com um IPv4 privado da rede local.")
 
 
 def unique(pairs):
@@ -54,12 +80,16 @@ def configure(p, doc):
     p.keep = retention(defaults.get("keep_previous", 1))
     paths = {"/"}
     for index, row in enumerate(doc["routes"], 1):
-        if (not isinstance(row, dict) or not REQUIRED <= set(row)
-                or set(row) - REQUIRED - OPTIONAL
-                or any(not isinstance(row[k], str) for k in REQUIRED)):
+        if not isinstance(row, dict) or row.get("type", "git") not in ("git", "proxy"):
+            raise Problem(f"Tipo de rota inválido na entrada {index}.")
+        proxy = row.get("type") == "proxy"
+        required = {"id", "path"} | ({"upstream"} if proxy else GIT_FIELDS)
+        optional = {"type", "enabled"} | ({"strip_prefix"} if proxy else
+                                           {"sync_interval", "spa_mode", "keep_previous"})
+        if set(row) - required - optional or any(not isinstance(row.get(k), str) for k in required):
             raise Problem(f"Rota {index} com campos desconhecidos, ausentes ou inválidos.")
         key = row["id"]
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,38}", key) or key in p.sites:
+        if not re.fullmatch(r"[a-z][a-z0-9-]{0,38}", key) or key in p.sites or key in p.proxies:
             raise Problem(f"Identificador inválido, reservado ou repetido na rota {index}.")
         path = row["path"].removesuffix("/") + "/"
         if (len(path) > 512 or not re.fullmatch(r"/(?:[A-Za-z0-9_-]+/)+", path)
@@ -67,10 +97,18 @@ def configure(p, doc):
             raise Problem(f"Caminho inválido ou duplicado na rota {key}.")
         paths.add(path)
         enabled = row.get("enabled", True)
+        if type(enabled) is not bool:
+            raise Problem(f"enabled deve ser booleano em {key}.")
+        if proxy:
+            strip = row.get("strip_prefix", True)
+            if type(strip) is not bool:
+                raise Problem(f"strip_prefix deve ser booleano em {key}.")
+            p.proxies[key] = Proxy(key, path, enabled, upstream(row["upstream"]), strip)
+            continue
         spa = row.get("spa_mode", p.spa)
         interval = row.get("sync_interval", p.interval)
-        if type(enabled) is not bool or type(spa) is not bool or not isinstance(interval, str):
-            raise Problem(f"Tipos inválidos em enabled, spa_mode ou sync_interval de {key}.")
+        if type(spa) is not bool or not isinstance(interval, str):
+            raise Problem(f"Tipos inválidos em spa_mode ou sync_interval de {key}.")
         env = dict(p.env, GIT_REPO=row["git_repo"], GIT_BRANCH=row["git_branch"],
                    PUBLISH_DIR=row["publish_dir"], SYNC_INTERVAL=interval, SPA_MODE=str(spa).lower())
         site = Project(validate_env(env), key=key, path=path)
@@ -106,7 +144,7 @@ def snapshot(p):
 def desired(old=None, document=None):
     if document is None:
         document = read_routes()
-        if document is None and old and len(old.sites) > 1:
+        if document is None and old and len(old.routes) > 1:
             raise Problem('Falta routes.json. Restaure-o ou use {"routes": []} para remover todas as rotas.')
     return Project(read_env(ROOT / ".env"), document)
 

@@ -1,6 +1,6 @@
-# Sites estáticos a partir de um ou vários repositórios GitHub
+# Sites estáticos do GitHub e proxy inverso para aplicações HTTP
 
-Este projeto publica sites estáticos a partir do GitHub num **LXC Debian em Proxmox**, com Kiri ou Docker Compose. O site principal fica em `/`. Cada caminho adicional pode servir outro repositório no mesmo domínio e porta.
+Este projeto publica sites estáticos a partir do GitHub num **LXC Debian em Proxmox**, com Kiri ou Docker Compose. O site principal fica em `/`. No mesmo domínio e porta, o Nginx pode servir outro repositório em `/about/` e encaminhar `/loja/` para uma [aplicação da rede local](#proxy).
 
 **É a tua primeira instalação?** Segue os [sete passos para publicar o primeiro site](#primeira-instalacao). Só precisas de um repositório de conteúdos. Podes testar o resultado no LXC antes de configurar um domínio ou um túnel.
 
@@ -11,7 +11,7 @@ Este projeto publica sites estáticos a partir do GitHub num **LXC Debian em Pro
 | Instalar pela primeira vez | [Preparar o LXC](#preparacao) · [Obter a aplicação](#instalacao) · [Configurar o .env](#primeiro-env) · [Confirmar a publicação](#primeira-publicacao) |
 | Testar em paralelo ou acrescentar um site | [Ensaio na porta 8090](#ensaio) · [Segundo repositório](#segundo) · [Desativar, reativar ou remover a rota](#gerir-segundo) |
 | Atualizar uma instalação existente | [Primeira atualização de uma versão antiga](#migracao) · [GitHub ou ZIP](#upgrade) · [Repor a aplicação anterior](#rollback-upgrade) |
-| Configurar rotas manualmente | [Ficheiro routes.json](#rotas) |
+| Configurar rotas | [Ficheiro routes.json](#rotas) · [Ligar uma aplicação por proxy](#proxy) |
 | Autorizar o acesso ao GitHub | [Deploy Key só de leitura](#ssh) · [Corrigir uma chave pessoal](#chave-pessoal) |
 | Escolher o que publicar | [As 14 variáveis do .env](#configuracao) · [Pasta pública](#publicacao) |
 | Confirmar que está a funcionar | [Verificação](#verificacao) · [Cloudflare Tunnel](#tunnel) |
@@ -167,7 +167,7 @@ Mantém apenas as [14 variáveis](#configuracao), uma por linha, sem aspas nem c
 Estes comandos verificam a configuração local e mostram o que será criado. Com os valores do exemplo, o resultado é o seguinte.
 
 ```text
-Configuração válida. static-site | origens ativas 1
+Configuração válida. static-site | origens ativas 1 | proxies ativos 0
 Projeto static-web-static-site | kiri
 main / https://github.com/utilizador/meu-site.git main ./public_html 60s estático anteriores 1 ativa
 Criar publish, sync, web
@@ -321,7 +321,7 @@ Usa `true` apenas quando a aplicação tratar esses caminhos no navegador. Numa 
 Numa instalação nova, com os valores do exemplo, deves obter um resultado semelhante a este.
 
 ```text
-Configuração válida. static-site-teste | origens ativas 1
+Configuração válida. static-site-teste | origens ativas 1 | proxies ativos 0
 Projeto static-web-static-site-teste | kiri
 main / git@github.com:utilizador/site-principal.git main ./public_html 60s estático anteriores 1 ativa
 Criar publish, sync, web
@@ -364,6 +364,7 @@ Na pasta da instalação, executa o comando seguinte num terminal interativo.
 Escreve apenas a resposta à direita de cada `>` e prime Enter.
 
 ```text
+Tipo de rota [1 Git / 2 proxy] (1) > 1
 Rota HTTP > /outra/
 Endereço GitHub > git@github.com:utilizador/site-secundario.git
 Branch > main
@@ -491,7 +492,7 @@ Para mudar **o nome do projeto ou o motor efetivo**, usa primeiro `./manage.sh u
 
 A raiz `/` pertence sempre a `main`, o identificador interno da origem no `.env`. A branch Git dessa origem pode ter qualquer nome válido. Para adicionar uma rota com perguntas no terminal, usa o [assistente do passo 4](#segundo).
 
-**Edição manual de `routes.json`** — Se já usaste o assistente, edita o ficheiro existente. Se ainda não tens `routes.json`, podes criá-lo com `cp -i routes.example.json routes.json`. O [modelo](routes.example.json) contém quatro rotas fictícias. Retira as que não vais usar e substitui os valores das restantes.
+**Edição manual de `routes.json`** — Se já usaste o assistente, edita o ficheiro existente. Se ainda não tens `routes.json`, podes criá-lo com `cp -i routes.example.json routes.json`. O [modelo](routes.example.json) contém quatro repositórios fictícios e um proxy desativado. Retira as entradas que não vais usar e substitui os valores das restantes.
 
 ```bash
 nano routes.json
@@ -517,18 +518,78 @@ Confirma as rotas e os serviços previstos antes de aplicar.
 
 Para guardar a rota inativa, acrescenta `--disabled` ao comando anterior. Uma nova origem SSH pode pedir autorização durante a operação. Os comandos `add`, `enable`, `disable` e `remove` mostram o plano e aplicam imediatamente todas as alterações pendentes.
 
+<a id="proxy"></a>
+
+### Ligar uma loja ou uma API por proxy inverso
+
+Se já tens `/` e `/about/`, podes acrescentar `/loja/` sem mudar o `.env`. O Nginx encaminha os pedidos para uma aplicação que já esteja a correr. A aplicação e a base de dados continuam a ser geridas à parte. Os dois repositórios mantêm os mesmos cinco contentores.
+
+**Antes de ativar**, confirma que queres expor a aplicação a quem pode aceder ao site. A aplicação deve gerir o acesso, as sessões e a autorização. Usa apenas serviços de confiança no mesmo domínio. Limita o acesso direto à porta da aplicação na firewall e mantém a base de dados privada.
+
+Revê as alterações pendentes com `./manage.sh plan`. Se o ID `loja` ainda não existir, substitui o endereço pelo da aplicação e executa estes comandos.
+
+```bash
+./manage.sh add loja --type proxy --path /loja/ \
+  --upstream http://192.168.1.20:5000
+./manage.sh status loja
+./manage.sh doctor loja
+```
+
+Também podes usar `./manage.sh add loja` e escolher `2`. Para preparar a rota sem a expor, usa `--disabled` ou responde `n` à pergunta de ativação. Se já copiaste o modelo, edita o destino da entrada `loja` e usa `./manage.sh enable loja` depois de rever o plano.
+
+Para configurar manualmente, acrescenta este objeto à lista `routes`, conserva as outras entradas e executa `validate`, `plan` e `apply`.
+
+```json
+{
+  "id": "loja",
+  "type": "proxy",
+  "path": "/loja/",
+  "upstream": "http://192.168.1.20:5000",
+  "strip_prefix": true,
+  "enabled": true
+}
+```
+
+O navegador mantém o domínio público. O pedido `/loja?lang=pt` recebe HTTP 308 para `/loja/?lang=pt`. O caminho mais específico tem prioridade, incluindo dentro de uma rota de proxy.
+
+| Pedido público | `strip_prefix` | Caminho recebido pela aplicação |
+|---|---|---|
+| `/loja/produtos/42?cor=azul` | `true` (por omissão) | `/produtos/42?cor=azul` |
+| `/loja/produtos/42?cor=azul` | `false` | `/loja/produtos/42?cor=azul` |
+
+Com `--strip-prefix false`, a aplicação trata o caminho completo. Ao remover o prefixo, o Nginx envia `X-Forwarded-Prefix: /loja`. Prepara a aplicação para gerar links, formulários e redirecionamentos com a base pública correta. Em Flask, consulta o [guia de ProxyFix](https://flask.palletsprojects.com/en/stable/deploying/proxy_fix/) e configura apenas os cabeçalhos e intermediários de confiança. O Nginx adapta cookies com `Path=/` para `Path=/loja/`. Usa nomes distintos para as sessões de cada aplicação.
+
+**Rede e HTTPS.** A ligação do contentor `web` ao destino usa HTTP sem cifragem. Escolhe uma rede privada de confiança. Na mesma máquina, indica um IPv4 privado do anfitrião acessível ao contentor e configura a aplicação para escutar nessa interface. `127.0.0.1` dentro de `web` refere-se ao próprio contentor. Evita apontar para a porta de entrada da própria instalação. Se usares Cloudflare Tunnel, podes conservar o destino do túnel. O Nginx substitui os cabeçalhos de encaminhamento pelo endereço do par imediato, pelo anfitrião pedido e pelo protocolo que recebeu. Se o TLS terminar antes do Nginx, configura o URL público HTTPS na aplicação e testa os redirecionamentos e cookies.
+
+**Pedidos e disponibilidade.** Os sites Git aceitam GET e HEAD. O proxy admite ainda POST, PUT, PATCH, DELETE e OPTIONS. Os filtros de caminhos ocultos, extensões bloqueadas e segmentos ambíguos continuam ativos. O limite normal do Nginx para o corpo do pedido é 1 MiB. A ligação ao destino dispõe de 3 segundos e o intervalo entre leituras de 60 segundos. Esta versão não suporta WebSockets.
+
+| Operação ou falha | Resultado |
+|---|---|
+| `./manage.sh disable loja` | Fecha o acesso por esta rota com HTTP 404. A aplicação continua a correr. |
+| `./manage.sh enable loja` | Volta a encaminhar os pedidos. |
+| `./manage.sh remove loja` | Liberta o caminho para a rota superior. |
+| Ligação recusada ou tempo esgotado | Em geral HTTP 502 ou 504 apenas nessa rota. O Nginx volta a tentar no pedido seguinte. |
+| `./manage.sh logs loja` | Mostra os registos do Nginx partilhados por todas as rotas. Consulta os registos da aplicação no respetivo servidor. |
+
+`routes`, `status` e `doctor` consultam o caminho público da rota através do Nginx local com um GET sem credenciais, sem seguir redirecionamentos. O tempo em `response_ms` mede a resposta até aos cabeçalhos. Com `web` em execução, respostas 2xx, 3xx, 401 e 403 indicam uma rota ativa. Outros 4xx indicam uma rota degradada, por exemplo uma API sem página inicial. Um erro 5xx ou a falta de resposta indica indisponibilidade. O código `0` significa que a consulta local não conseguiu obter uma resposta HTTP em tempo útil. Confirma também o funcionamento pelo domínio público.
+
+`apply` e as atualizações verificam o redirecionamento local ou o bloqueio no Nginx. Uma aplicação externa parada não impede a manutenção dos sites Git. Os comandos SSH, `sync` e `storage` só admitem IDs de origens Git. `sync-all` ignora proxies.
+
 ### Campos de `routes.json`
 
 | Campo | Regra |
 |---|---|
 | `id` | Obrigatório e único. Entre 1 e 39 caracteres. Começa por uma letra minúscula ASCII e admite minúsculas, algarismos e hífenes. `main` fica reservado. |
 | `path` | Obrigatório, único, com barra inicial. O gestor completa a barra final. Até 512 caracteres. Cada segmento admite letras ASCII, algarismos, hífen e sublinhado. |
-| `git_repo` | Obrigatório. Endereço SSH ou HTTPS público do GitHub, terminado em `.git`, sem credenciais incorporadas. |
-| `git_branch` e `publish_dir` | Obrigatórios. Seguem as regras do `.env`. Ambos são explícitos para evitar uma seleção acidental. |
+| `type` | `git` por omissão, compatível com as instalações anteriores. Usa `proxy` para uma aplicação independente. |
 | `enabled` | Booleano JSON, inicialmente `true`. |
-| `sync_interval` | Herda `SYNC_INTERVAL` quando omitido. O mínimo é 10 segundos. |
-| `spa_mode` | Booleano JSON. Herda `SPA_MODE` quando omitido. |
-| `keep_previous` | Inteiro entre 1 e 30. Conta as publicações anteriores, além da ativa. Herda `defaults.keep_previous`, inicialmente 1. O valor de `defaults` aplica-se também ao site principal. |
+| `upstream` | Obrigatório só para proxy. Usa `http://IPv4:porta` com IP de `10.0.0.0/8`, `172.16.0.0/12` ou `192.168.0.0/16` e porta de 1 a 65535. Admite uma barra final. Exclui nomes DNS, credenciais, subpastas, parâmetros e fragmentos. |
+| `strip_prefix` | Só para proxy. Booleano JSON, inicialmente `true`. |
+| `git_repo` | Obrigatório só para Git. Endereço SSH ou HTTPS público do GitHub, terminado em `.git`, sem credenciais incorporadas. |
+| `git_branch` e `publish_dir` | Obrigatórios só para Git. Seguem as regras do `.env`. |
+| `sync_interval` | Só para Git. Herda `SYNC_INTERVAL` quando omitido. O mínimo é 10 segundos. |
+| `spa_mode` | Só para Git. Booleano JSON. Herda `SPA_MODE` quando omitido. |
+| `keep_previous` | Só para Git. Inteiro entre 1 e 30. Conta as publicações anteriores, além da ativa. Herda `defaults.keep_previous`, inicialmente 1. O valor de `defaults` aplica-se também ao site principal. |
 
 O objeto exterior exige a lista `routes`. Aceita ainda `defaults` com a opção de retenção. Todas as entradas são validadas, incluindo as desativadas. Chaves JSON repetidas, campos desconhecidos, caminhos ambíguos e tipos incorretos impedem a aplicação. O ficheiro deve pertencer à conta da instalação, ser regular, ter até 1 MiB e impedir a escrita pelo grupo e pelos restantes utilizadores. Para limitar também a leitura, usa `chmod 600 routes.json`.
 
@@ -545,11 +606,11 @@ Sem `routes.json`, a instalação de origem única mantém os três serviços. S
 | `/projetos/robotica/` | Origem `robotica`, mesmo se a origem `projetos` estiver desativada. |
 | `/docs/manual/pt` | Ficheiro existente ou índice de `docs` se a SPA estiver ativa. |
 | `/docs/.env` ou `/docs/chave.pem` | HTTP 404, mesmo em SPA. |
-| Rota ativa sem primeira publicação válida | HTTP 503 para os pedidos de conteúdo dessa rota. |
+| Origem Git ativa sem primeira publicação válida | HTTP 503 para os pedidos de conteúdo dessa rota. |
 | Rota desativada | HTTP 404. Os prefixos mais específicos mantêm a sua própria configuração. |
 | Rota removida | O caminho fica livre. O site superior poderá voltar a responder, incluindo através da sua SPA. |
 
-Cada origem ativa acrescenta `sync-<id>` e `publish-<id>`. O Nginx lê as áreas de publicação através de montagens estáveis e recebe uma nova configuração validada. Quando só muda o caminho ou a política SPA, basta recarregar o Nginx. As cópias Git, as configurações de sincronização e os segredos ficam fora dessas montagens. A remoção e a desativação conservam os dados e as chaves locais. A revogação no GitHub continua a ser manual.
+Cada origem Git ativa acrescenta `sync-<id>` e `publish-<id>`. O Nginx lê as áreas de publicação através de montagens estáveis e recebe uma nova configuração validada. Quando só muda o caminho ou a política SPA, basta recarregar o Nginx. As cópias Git, as configurações de sincronização e os segredos ficam fora dessas montagens. A remoção e a desativação conservam os dados e as chaves locais. A revogação no GitHub continua a ser manual.
 
 **Prepara o site para a subpasta.** Em `/docs/`, o endereço absoluto `/assets/app.js` pede um recurso à raiz. Usa `/docs/assets/app.js` ou uma referência relativa adequada. Numa rota profunda da SPA, `assets/app.js` pode resolver para outra pasta. Configura o caminho base do compilador e do router, verifica os URLs nos ficheiros CSS, o manifesto e o âmbito dos service workers. O gestor preserva o HTML original.
 
@@ -557,9 +618,9 @@ Cada origem ativa acrescenta `sync-<id>` e `publish-<id>`. O Nginx lê as áreas
 
 ### Falhas e alterações
 
-O gestor compara o estado desejado com `.state/settings.json`. Antes da ativação, valida o Compose e executa `nginx -t` num contentor temporário sem rede. Para trocar a origem de uma rota funcional, espera até 60 segundos por uma publicação válida. Se falhar, tenta repor a configuração anterior. Uma nova rota com autenticação aceite pode ficar pendente enquanto recebe o primeiro conteúdo. A perda posterior de autorização conserva o último site válido.
+O gestor compara o estado desejado com `.state/settings.json`. Antes da ativação, valida o Compose e executa `nginx -t` num contentor temporário sem rede. Ao substituir uma rota funcional por uma nova origem Git, espera até 60 segundos por uma publicação válida. Se falhar, tenta repor a configuração anterior. Uma nova rota com autenticação aceite pode ficar pendente enquanto recebe o primeiro conteúdo. A perda posterior de autorização conserva o último site válido.
 
-`status` distingue uma rota ativa, degradada, pendente, parada, indisponível ou desativada. Uma rota degradada pode responder HTTP 200 enquanto serve o último commit válido. A última consulta bem-sucedida inclui consultas sem alterações. O último erro fica disponível após a recuperação. `status --json` escreve um documento JSON com serviços, imagens, agendamento e rotas. Protege a exportação, pois contém os nomes dos repositórios e das branches.
+`status` distingue uma rota ativa, degradada, pendente, parada, indisponível ou desativada. Uma rota degradada pode responder HTTP 200 enquanto serve o último commit válido. A última consulta bem-sucedida inclui consultas sem alterações. O último erro fica disponível após a recuperação. `status --json` escreve um documento JSON com serviços, imagens, agendamento e rotas. Protege a exportação, pois contém os nomes dos repositórios, as branches e os destinos internos dos proxies.
 
 <a id="migracao"></a>
 
@@ -591,7 +652,7 @@ O gestor externo usa a pasta **onde executas o comando** como destino. Evita ext
 
 ### Capacidade e retenção
 
-Uma instalação com N origens ativas executa 2 × N + 1 contentores e usa três imagens. A tabela resume um ensaio em Debian 13/WSL com Kiri 0.3.4, Git local, páginas mínimas e revisões estáveis. A memória e o CPU são somas de uma amostra de `kiri stats --no-stream` por cenário. O motor, o sistema operativo, transferências reais e picos durante as publicações exigem margem adicional.
+Uma instalação com N origens Git ativas executa 2 × N + 1 contentores e usa três imagens. Os proxies usam o Nginx existente. A tabela resume um ensaio em Debian 13/WSL com Kiri 0.3.4, Git local, páginas mínimas e revisões estáveis. A memória e o CPU são somas de uma amostra de `kiri stats --no-stream` por cenário. O motor, o sistema operativo, transferências reais e picos durante as publicações exigem margem adicional.
 
 | Origens | Contentores | RAM observada | CPU observado | Consultas Git por hora a 60 s |
 |---:|---:|---:|---:|---:|
@@ -621,7 +682,7 @@ Não acrescentes `./repo/` à pasta. Cada componente do caminho começa por uma 
 
 1. **sync** consulta a branch a cada `SYNC_INTERVAL`. O Git-sync mantém uma cópia superficial, com profundidade 1. Para uma subpasta, usa *sparse checkout* e o filtro `blob:none` para reduzir os dados transferidos. O Git continua a receber metadados. O volume transferido pode incluir dados para além dos ficheiros publicados.
 2. **publish** lê a revisão sem acesso à rede, copia os ficheiros permitidos para uma pasta temporária e verifica se existe um `index.html` não vazio. Só depois muda a ligação `current` de uma só vez. Uma revisão recusada mantém a última publicação válida da mesma configuração.
-3. **web** serve os ficheiros através do Nginx em modo de leitura. Aceita GET e HEAD, sem listagem das pastas. Se ainda não houver uma publicação válida, o pedido a `/` devolve HTTP 503.
+3. **web** serve os ficheiros através do Nginx em modo de leitura. Nas rotas estáticas aceita GET e HEAD, sem listagem das pastas. Também pode encaminhar pedidos para [serviços HTTP](#proxy). Se ainda não houver uma publicação válida, o pedido a `/` devolve HTTP 503.
 
 O intervalo de 60 segundos é o tempo entre consultas. A transferência, a validação e a cache do navegador ou do Cloudflare podem atrasar a alteração visível. O serviço não compila aplicações, não executa PHP, não expande Git LFS nem inicializa submódulos. Publica os ficheiros estáticos já gerados.
 
@@ -703,7 +764,7 @@ Executa estes comandos na pasta da instalação, com a mesma conta. Em operaçõ
 | `plan` | Prever serviços a criar, alterar e retirar, sem escrever ficheiros. |
 | `setup` | Instalar ou reaplicar a configuração e verificar o arranque. |
 | `apply` | Aplicar as alterações necessárias, com validação e recuperação. |
-| `routes` | Listar os caminhos, repositórios, branches, intervalos, estados, datas e revisões. |
+| `routes` | Listar caminhos, tipos, origens, estados e respostas HTTP. Para Git inclui a branch, o intervalo, a data e a revisão. |
 | `add ID` | Adicionar e aplicar uma rota. O ID é obrigatório. [`./manage.sh add segundo`](#segundo) abre o assistente. Consulta `add --help` para ver as opções. |
 | `enable ID`, `disable ID` | Ativar ou desativar uma rota adicional sem perder a entrada. |
 | `remove ID` | Retirar a entrada e libertar o caminho, preservando dados e credenciais. [Comparar com `disable`](#gerir-segundo). |
@@ -716,9 +777,9 @@ Executa estes comandos na pasta da instalação, com a mesma conta. Em operaçõ
 | `doctor [ID]` | Diagnosticar configuração, motor, Nginx, agendamento, permissões, espaço, Git, publicação e HTTP. Contacta as origens ativas e termina com erro se houver problemas. |
 | `storage [ID]` | Mostrar o espaço ocupado por Git e pelas publicações. |
 | `check-nginx` | Mostrar a versão instalada no contentor ativo. |
-| `logs [ID]` | Seguir os registos desde as últimas 100 linhas por serviço. Com ID acompanha o par da origem. Usa Ctrl+C para terminar. |
+| `logs [ID]` | Seguir os registos desde as últimas 100 linhas por serviço. Com ID Git acompanha o par da origem. Com ID de proxy acompanha o Nginx partilhado. Usa Ctrl+C para terminar. |
 | `sync [ID]` | Pedir uma sincronização imediata, sem esperar pela publicação. |
-| `sync-all` | Pedir a sincronização de todas as origens ativas. |
+| `sync-all` | Pedir a sincronização de todas as origens Git ativas. |
 | `check-updates` | Descarregar e comparar as imagens sem substituir os contentores. |
 | `update` | Atualizar as imagens do projeto. |
 | `rollback` | Repor o conjunto anterior de imagens. |
@@ -727,7 +788,7 @@ Executa estes comandos na pasta da instalação, com a mesma conta. Em operaçõ
 | `rollback-upgrade` | [Repor a última versão da aplicação](#rollback-upgrade) a partir da cópia local. |
 | `uninstall` | Retirar agendamento, contentores e registos de instalação e imagens. Conserva configurações locais, dados, credenciais e imagens. |
 
-Sem ID, os comandos SSH e `sync` usam `main`. As consultas sem ID abrangem a instalação. `_scheduled` é reservado ao agendador. A gestão das chaves usa os ficheiros desejados. As operações de serviço usam o estado instalado.
+Os comandos SSH, `sync` e `storage` só aceitam IDs Git. Sem ID, os comandos SSH e `sync` usam `main`. As consultas sem ID abrangem a instalação. `_scheduled` é reservado ao agendador. A gestão das chaves usa os ficheiros desejados. As operações de serviço usam o estado instalado.
 
 Depois do `setup`, podes validar o Compose com `kiri compose config --quiet` ou `docker compose config --quiet` e iniciar com `kiri compose up -d` ou `docker compose up -d`. Usa a mesma pasta e o mesmo motor. As imagens estão associadas a etiquetas locais geridas pelo projeto. Usa `./manage.sh update` para as atualizar.
 
@@ -771,7 +832,7 @@ Com `AUTO_UPDATE=true`, consulta o fim de `./manage.sh status`. A opção no `.e
 
 ### Atualizar e reverter as imagens
 
-Uma atualização pode causar uma breve interrupção. O gestor compara o estado anterior e posterior das rotas e dos serviços. As rotas que respondiam têm de continuar a servir o respetivo índice. Uma rota já indisponível não provoca por si só a reversão. Cada família de imagens é consultada uma vez por ciclo. Com `AUTO_ROLLBACK=true`, tenta repor as imagens anteriores se a substituição falhar. Esta opção também se aplica ao comando manual `./manage.sh update`. Se nenhuma rota estiver disponível, a atualização é adiada. Evita limpezas globais que eliminem as etiquetas de recuperação.
+Uma atualização pode causar uma breve interrupção. O gestor compara o estado anterior e posterior das rotas e dos serviços. As rotas Git que respondiam têm de continuar a servir o respetivo índice. Para os proxies verifica o redirecionamento ou o bloqueio local. Uma rota já indisponível não provoca por si só a reversão. Cada família de imagens é consultada uma vez por ciclo. Com `AUTO_ROLLBACK=true`, tenta repor as imagens anteriores se a substituição falhar. Esta opção também se aplica ao comando manual `./manage.sh update`. Se nenhuma origem Git estiver disponível, a atualização é adiada. Evita limpezas globais que eliminem as etiquetas de recuperação.
 
 Para verificar sem aplicar, usa `./manage.sh check-updates`. Para aplicar, usa `./manage.sh update` e confirma com `./manage.sh status`. Se precisares de repor as imagens, usa `./manage.sh rollback`. Se o problema for uma alteração no **conteúdo da página**, reverte o commit na branch do GitHub e pede `./manage.sh sync`. O rollback das imagens não altera commits nem repõe o `.env`.
 
@@ -820,9 +881,9 @@ O ZIP pode ter os ficheiros na raiz ou numa única pasta. Deve incluir os módul
 
 **O que muda durante a atualização**
 
-1. O gestor exige uma instalação a funcionar, com publicação válida em todas as rotas ativas. Se houver alterações pendentes no `.env` ou em `routes.json`, revê-as antes de atualizar. Usa `./manage.sh plan` e `./manage.sh apply` apenas se as quiseres aplicar.
+1. O gestor exige uma instalação a funcionar, com publicação válida em todas as origens Git ativas. Se houver alterações pendentes no `.env` ou em `routes.json`, revê-as antes de atualizar. Usa `./manage.sh plan` e `./manage.sh apply` apenas se as quiseres aplicar.
 2. O gestor guarda o código anterior e os ficheiros gerados que pode alterar. Só instala `manage.sh`, módulos em `config/manager/`, modelos e auxiliares conhecidos. Conserva o `.env`, `routes.json`, conteúdos, chaves e imagens. O histórico Git, a documentação, os testes e o ZIP local ficam como estavam. Numa instalação clonada, o Git poderá indicar ficheiros modificados.
-3. O novo gestor valida o Compose e o Nginx, aplica a configuração e confirma os serviços, o índice das rotas ativas e o HTTP 404 das desativadas. Se a operação falhar, tenta repor a versão anterior mesmo com `AUTO_ROLLBACK=false`, opção que rege apenas as imagens.
+3. O novo gestor valida o Compose e o Nginx, aplica a configuração e confirma os serviços, o índice das origens Git ativas, o HTTP 308 dos proxies sem barra final e o HTTP 404 das rotas desativadas. Se a operação falhar, tenta repor a versão anterior mesmo com `AUTO_ROLLBACK=false`, opção que rege apenas as imagens.
 4. No fim, confirma `./manage.sh status`, `./manage.sh routes` e `./manage.sh doctor`. Se a versão já corresponder à origem, o comando termina sem recriar contentores nem substituir a cópia anterior.
 
 <a id="rollback-upgrade"></a>
@@ -899,6 +960,7 @@ Revogar a chave no GitHub impede futuras leituras com essa chave. **O Nginx pode
 | O repositório é acessível, mas a branch não existe | Confirma o nome e as maiúsculas de `GIT_BRANCH`. Um repositório vazio precisa de um primeiro commit. |
 | O `setup` terminou sem HTTP válido ou aparece 503 | O teste inicial espera cerca de 60 segundos. Os serviços instalados podem continuar a tentar. Verifica a pasta, `index.html` em minúsculas e com conteúdo, `status` e `logs`. |
 | O site responde mas mostra uma versão antiga | Compara as revisões e o estado do publicador. Corrige a revisão recusada no GitHub, pede `sync` e volta a testar diretamente no LXC antes de investigar a cache. |
+| O proxy responde com 502 ou 504 | Verifica o endereço, a porta, a firewall e o serviço de destino a partir da rede do contentor `web`. Consulta `./manage.sh doctor loja` e `./manage.sh logs loja`. |
 | O site abre no LXC, mas o túnel falha | Testa o IP do LXC e a porta a partir da máquina do túnel. Verifica `BIND_IP`, a firewall, o protocolo HTTP e o destino da rota. |
 | Erro de escrita nos volumes | Confirma o proprietário da instalação e o UID/GID indicado no `setup`. Com Docker rootless, o UID 0 do contentor corresponde ao utilizador local. O gestor não suporta Docker com `userns-remap`. |
 | As imagens não são atualizadas | Confirma o agendador, o acesso da conta ao motor, os registos e o resultado de `./manage.sh check-updates`. O serviço deve estar ativo para aplicar uma atualização. |
